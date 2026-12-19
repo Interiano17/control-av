@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { expect, test } from "vitest";
 import App from "./App.svelte";
-import { events, mockCommands, type MockCommandHandlers, type Snapshot } from "./lib/bindings";
+import {
+  events,
+  mockCommands,
+  type Config,
+  type Display,
+  type MockCommandHandlers,
+  type Snapshot,
+} from "./lib/bindings";
 
 const base: Snapshot = {
   state: { kind: "idle" },
@@ -223,4 +230,68 @@ test("the system check never marks as ready what it cannot see", async () => {
   expect(await screen.findByLabelText("Revísalo tú")).toBeInTheDocument();
   expect(screen.getByText("Ventana de prueba").closest("li")).toHaveTextContent("simulado");
   expect(screen.queryByText("Todo está listo.")).not.toBeInTheDocument();
+});
+
+const anyWindow = { title: "", process: "", className: "" };
+const config: Config = {
+  displays: {
+    app: 1,
+    operator: 2,
+    timer: 3,
+    tv: 4,
+    expectedCount: 4,
+    monitors: { app: "a", operator: "", timer: "", tv: "gone" },
+  },
+  obs: { host: "localhost", port: 4455, password: "", tvScene: "", webcamScene: "" },
+  windows: { zoomMain: anyWindow, zoomSecond: anyWindow, zoomParticipants: anyWindow, jwMedia: anyWindow },
+  zoom: {
+    ownName: "",
+    assignmentWindow: "main",
+    moreMenu: "",
+    spotlight: "",
+    addSpotlight: "",
+    removeSpotlight: "",
+  },
+  shortcuts: { showImage: "", hideImage: "", startAssignment: "", endAssignment: "" },
+  timing: { stepSeconds: 10, verifySeconds: 3 },
+};
+
+const screens: Display[] = [
+  { index: 1, id: "a", name: "Laptop", x: 0, y: 0, width: 1920, height: 1080, primary: true },
+  { index: 2, id: "b", name: "Tele", x: -1280, y: 100, width: 1280, height: 720, primary: false },
+];
+
+async function openSettings(selectable: boolean) {
+  const calls = await open(
+    {},
+    {
+      getConfig: () => structuredClone(config),
+      listScenes: () => ["Cámara"],
+      listDisplays: () => ({ displays: screens, selectable }),
+      saveConfig: () => null,
+    },
+  );
+  await fireEvent.click(button("Configuración"));
+  await screen.findByRole("list", { name: "Mapa de pantallas" });
+  return calls;
+}
+
+test("a screen is chosen by its monitor", async () => {
+  const calls = await openSettings(true);
+  const map = within(screen.getByRole("list", { name: "Mapa de pantallas" })).getAllByRole("listitem");
+  expect(map.map((item) => item.style.left)).toEqual(["40%", "0%"]);
+
+  const tv = screen.getByLabelText("Teles");
+  expect(within(tv).getByRole("option", { selected: true })).toHaveTextContent("No conectada (era la 4)");
+  await fireEvent.change(tv, { target: { value: "b" } });
+  expect(map[1]).toHaveTextContent("Teles");
+  await fireEvent.click(button("Guardar"));
+  const saved = calls.calls.find((call) => call.command === "saveConfig")?.args as { config: Config };
+  expect(saved.config.displays.monitors.tv).toBe("b");
+});
+
+test("screens that are only for comparing cannot be chosen", async () => {
+  await openSettings(false);
+  expect(screen.getByText(/solo para comparar/)).toBeInTheDocument();
+  expect(screen.queryByLabelText("Teles")).not.toBeInTheDocument();
 });

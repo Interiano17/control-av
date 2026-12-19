@@ -7,7 +7,7 @@ use specta::Type;
 
 use crate::config::{Config, WindowPattern};
 use crate::machine::sequences::{own_participant, within};
-use crate::platform::{Platform, PlatformError, Result, Source, ZoomController};
+use crate::platform::{Display, Platform, PlatformError, Result, Source, ZoomController};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -71,9 +71,7 @@ async fn check_displays(platform: &Platform, config: &Config) -> Result<String> 
             displays.len()
         )));
     }
-    if !displays.iter().any(|display| display.index == config.displays.tv) {
-        return Err(PlatformError::Other(format!("No aparece la pantalla {} (teles).", config.displays.tv)));
-    }
+    config.displays.find_tv(&displays)?;
     Ok(format!("{expected} conectadas"))
 }
 
@@ -90,13 +88,19 @@ async fn check_scenes(platform: &Platform, config: &Config) -> Result<String> {
     Ok("Encontradas".into())
 }
 
-async fn check_window(platform: &Platform, pattern: &WindowPattern, display: u32, place: &str) -> Result<String> {
+async fn check_window(
+    platform: &Platform,
+    pattern: &WindowPattern,
+    find: impl Fn(&[Display]) -> Result<Display>,
+    place: &str,
+) -> Result<String> {
     if pattern.is_empty() {
         return Err(PlatformError::Other("Falta indicar esta ventana en Configuración.".into()));
     }
     let Some(window) = platform.windows.find(pattern).await? else {
         return Err(PlatformError::Other("No está abierta.".into()));
     };
+    let display = find(&platform.displays.list().await?)?.index;
     if platform.windows.placement(&window).await?.display != display {
         return Err(PlatformError::Other(format!("Está abierta, pero debe estar en {place} (pantalla {display}).")));
     }
@@ -154,8 +158,12 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
         item("Escenas de OBS", sources.obs, within(LIMIT, check_scenes(platform, config)).await),
     ];
     if let Some(zoom) = &platform.zoom {
-        let participants =
-            check_window(platform, &windows.zoom_participants, displays.operator, "el monitor del equipo AV");
+        let participants = check_window(
+            platform,
+            &windows.zoom_participants,
+            |all| displays.find_operator(all),
+            "el monitor del equipo AV",
+        );
         items.extend([
             item("Reunión de Zoom", sources.zoom, within(LIMIT, check_meeting(zoom.as_ref())).await),
             item("Nuestra cámara en Zoom", sources.zoom, within(LIMIT, check_camera(platform, config)).await),
@@ -173,7 +181,7 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
         items.push(item(
             label,
             sources.windows,
-            within(LIMIT, check_window(platform, pattern, displays.tv, "las teles")).await,
+            within(LIMIT, check_window(platform, pattern, |all| displays.find_tv(all), "las teles")).await,
         ));
     }
     items

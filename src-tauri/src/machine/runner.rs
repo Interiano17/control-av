@@ -14,7 +14,7 @@ use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile};
 use crate::names::{resolve, Candidate, Slot};
-use crate::platform::{Placement, Platform, Sources};
+use crate::platform::{Display, Placement, Platform, Sources};
 
 mod updates;
 
@@ -64,6 +64,13 @@ pub struct Snapshot {
     /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
     pub zoom_task: Option<String>,
     pub sources: Sources,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct DisplayList {
+    pub displays: Vec<Display>,
+    /// `false` when they are only shown to compare, because the app still uses simulated ones.
+    pub selectable: bool,
 }
 
 struct Inner {
@@ -393,7 +400,19 @@ impl Engine {
         within(READ_LIMIT, self.platform.obs.scenes()).await.unwrap_or_default()
     }
 
-    pub async fn save_config(&self, config: Config) -> Result<(), String> {
+    /// The screens to show in Settings.
+    pub async fn displays(&self) -> Result<DisplayList, String> {
+        let (source, selectable) = match &self.platform.displays_preview {
+            Some(preview) => (preview, false),
+            None => (&self.platform.displays, true),
+        };
+        let displays = within(READ_LIMIT, source.list()).await.map_err(|error| error.to_string())?;
+        Ok(DisplayList { displays, selectable })
+    }
+
+    pub async fn save_config(&self, mut config: Config) -> Result<(), String> {
+        let displays = within(READ_LIMIT, self.platform.displays.list()).await.unwrap_or_default();
+        config.displays.update_numbers(&displays);
         {
             let mut inner = self.inner();
             if inner.busy() {

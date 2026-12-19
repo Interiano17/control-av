@@ -92,8 +92,22 @@ fn jw_window() -> MockWindow {
     MockWindow { id: JW_WINDOW, title: "JW Library multimedia (simulado)", placement: full_screen(TV) }
 }
 
+pub fn simulated_display_id(index: u32) -> String {
+    format!("simulado-{index}")
+}
+
 fn display(index: u32) -> Display {
-    Display { index, x: (index as i32 - 1) * 1920, y: 0, width: 1920, height: 1080, primary: index == 1 }
+    let names = ["Laptop", "Monitor AV", "Pantalla de arriba", "Extensor HDMI"];
+    Display {
+        index,
+        id: simulated_display_id(index),
+        name: format!("{} (simulado)", names[index as usize - 1]),
+        x: (index as i32 - 1) * 1920,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        primary: index == 1,
+    }
 }
 
 fn full_screen(index: u32) -> Placement {
@@ -150,6 +164,7 @@ impl MockSystem {
         Platform {
             obs: self.clone(),
             displays: self.clone(),
+            displays_preview: None,
             windows: self.clone(),
             zoom: Some(self.clone()),
             updater: self.clone(),

@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 [features]
 # Controls the real equipment. Only for the trial app: `scripts/check-release.mjs` stops a release
 # that turns it on. See docs/releasing.md.
-real-equipment = ["dep:obws"]
+real-equipment = ["dep:obws", "dep:windows"]
 
 [dependencies]
 async-trait = "0.1"
@@ -31,6 +31,15 @@ tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+  "Win32_Devices_Display",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }

@@ -237,12 +237,11 @@ impl Context {
     }
 
     async fn tv(&self) -> Result<Display> {
-        let displays = &self.config.displays;
-        if displays.tv == displays.timer {
+        let tv = self.config.displays.find_tv(&self.platform.displays.list().await?)?;
+        if tv.id == self.config.displays.monitors.timer {
             return Err(other("La pantalla de las teles está configurada igual que la del timer."));
         }
-        let found = self.platform.displays.list().await?.into_iter().find(|display| display.index == displays.tv);
-        found.ok_or_else(|| other(format!("No se encontró la pantalla de las teles (pantalla {}).", displays.tv)))
+        Ok(tv)
     }
 
     async fn window(&self, pattern: &WindowPattern, what: &str) -> Result<WindowRef> {
@@ -278,7 +277,7 @@ impl Context {
         // Nothing was moved by the app. Only the main window can be out of place on the TVs.
         if self.config.zoom.assignment_window == ZoomWindow::Main && !pattern.is_empty() {
             if let Some(window) = self.platform.windows.find(pattern).await? {
-                if self.platform.windows.placement(&window).await?.display == self.config.displays.tv {
+                if self.platform.windows.placement(&window).await?.display == self.tv().await?.index {
                     return Err(other("La app no sabe dónde estaba la ventana de Zoom. Muévela a mano."));
                 }
             }

@@ -11,12 +11,16 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::config::{ObsConfig, WindowPattern};
+#[cfg(all(windows, feature = "real-equipment"))]
+use windows::displays::WindowsDisplays;
 
 use mock::MockSystem;
 
 pub mod mock;
 #[cfg(feature = "real-equipment")]
 mod obs;
+#[cfg(all(windows, feature = "real-equipment"))]
+mod windows;
 
 /// Where the answers of each part come from, so the interface never passes one off as another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -83,9 +87,14 @@ pub enum PlatformError {
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct Display {
+    /// Number in the name Windows gives to programs, like `\\.\DISPLAY4`. It may change when cables are
+    /// reconnected, and Settings in Windows may show another one.
     pub index: u32,
+    /// Identifies the monitor and the port it is connected to. Empty if Windows does not know it.
+    pub id: String,
+    pub name: String,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -172,6 +181,9 @@ pub trait Updater: Send + Sync {
 pub struct Platform {
     pub obs: Arc<dyn Obs>,
     pub displays: Arc<dyn Displays>,
+    /// The screens of this computer, only to look at them in Settings. Present while the windows are
+    /// still simulated, because those live on simulated screens.
+    pub displays_preview: Option<Arc<dyn Displays>>,
     pub windows: Arc<dyn WindowManager>,
     /// `None` while the volunteer does it by hand. A simulated Zoom next to real equipment would
     /// say that somebody was spotlighted when nothing happened.
@@ -193,6 +205,8 @@ pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
     Platform {
         obs: Arc::new(obs::ObsWebSocket::default()),
         zoom: None,
+        #[cfg(windows)]
+        displays_preview: Some(Arc::new(WindowsDisplays)),
         sources: Sources { obs: Source::Real, zoom: Source::ByHand, ..simulated.sources },
         ..simulated
     }

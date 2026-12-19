@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
-use crate::platform::{Source, Sources};
+use crate::platform::mock::simulated_display_id;
+use crate::platform::{Display, PlatformError, Source, Sources};
 use crate::storage::{self, Loaded};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -30,11 +31,63 @@ pub struct DisplayConfig {
     pub timer: u32,
     pub tv: u32,
     pub expected_count: u32,
+    /// Which monitor each one is. The numbers above are only how they were numbered last time.
+    pub monitors: MonitorIds,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct MonitorIds {
+    pub app: String,
+    pub operator: String,
+    pub timer: String,
+    pub tv: String,
 }
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        Self { app: 1, operator: 2, timer: 3, tv: 4, expected_count: 4 }
+        Self { app: 1, operator: 2, timer: 3, tv: 4, expected_count: 4, monitors: MonitorIds::default() }
+    }
+}
+
+impl DisplayConfig {
+    pub fn find_tv(&self, displays: &[Display]) -> Result<Display, PlatformError> {
+        find(displays, &self.monitors.tv, self.tv, "la pantalla de las teles")
+    }
+
+    pub fn find_operator(&self, displays: &[Display]) -> Result<Display, PlatformError> {
+        find(displays, &self.monitors.operator, self.operator, "el monitor del equipo AV")
+    }
+
+    /// The numbers are only shown to people, so they follow the monitors that were chosen.
+    pub fn update_numbers(&mut self, displays: &[Display]) {
+        let ids = &self.monitors;
+        for (id, number) in [
+            (&ids.app, &mut self.app),
+            (&ids.operator, &mut self.operator),
+            (&ids.timer, &mut self.timer),
+            (&ids.tv, &mut self.tv),
+        ] {
+            if let Some(display) = displays.iter().find(|display| !id.is_empty() && display.id == *id) {
+                *number = display.index;
+            }
+        }
+    }
+}
+
+/// Only by its identifier. Falling back to the number could end up on the screen of the timer.
+fn find(displays: &[Display], id: &str, number: u32, what: &str) -> Result<Display, PlatformError> {
+    if id.is_empty() {
+        return Err(PlatformError::Other(format!("Falta elegir {what} en Configuración.")));
+    }
+    let mut found = displays.iter().filter(|display| display.id == id);
+    match (found.next(), found.next()) {
+        (Some(display), None) => Ok(display.clone()),
+        (Some(_), Some(_)) => Err(PlatformError::Other(format!(
+            "Windows no distingue {what} de otra igual. Avisa a quien mantiene la app."
+        ))),
+        (None, _) => Err(PlatformError::Other(format!(
+            "No aparece {what}, que era la número {number}. Revisa el cable, o elígela otra vez en Configuración."
+        ))),
     }
 }
 
@@ -160,6 +213,15 @@ impl Config {
     pub fn simulated() -> Self {
         let by_title = |title: &str| WindowPattern { title: title.into(), ..Default::default() };
         Self {
+            displays: DisplayConfig {
+                monitors: MonitorIds {
+                    app: simulated_display_id(1),
+                    operator: simulated_display_id(2),
+                    timer: simulated_display_id(3),
+                    tv: simulated_display_id(4),
+                },
+                ..Default::default()
+            },
             obs: ObsConfig {
                 tv_scene: "Audio y video".into(),
                 webcam_scene: "Discursante".into(),
@@ -194,7 +256,15 @@ impl Config {
         if [displays.app, displays.operator, displays.timer, displays.tv].contains(&0) {
             return Err("Los números de pantalla empiezan en 1.".into());
         }
-        if [displays.app, displays.operator, displays.tv].contains(&displays.timer) {
+        let ids = &displays.monitors;
+        let same_as_timer = |id: &str, number: u32| match (id, ids.timer.as_str()) {
+            ("", _) | (_, "") => number == displays.timer,
+            (id, timer) => id == timer,
+        };
+        if [(&ids.app, displays.app), (&ids.operator, displays.operator), (&ids.tv, displays.tv)]
+            .into_iter()
+            .any(|(id, number)| same_as_timer(id, number))
+        {
             return Err("La pantalla del timer no se puede usar para otra cosa.".into());
         }
         if !(1..=60).contains(&self.timing.step_seconds) {
@@ -211,7 +281,10 @@ impl Config {
     pub fn missing(&self, zoom_by_hand: bool) -> Vec<&'static str> {
         let windows = &self.windows;
         let for_zoom = |empty: bool| empty && !zoom_by_hand;
+        let monitors = &self.displays.monitors;
         [
+            (monitors.tv.is_empty(), "pantalla de las teles"),
+            (monitors.timer.is_empty(), "pantalla del timer"),
             (self.obs.tv_scene.trim().is_empty(), "escena de las teles en OBS"),
             (self.obs.webcam_scene.trim().is_empty(), "escena de la cámara en OBS"),
             (for_zoom(windows.zoom_main.is_empty()), "ventana principal de Zoom"),
@@ -364,10 +437,43 @@ mod tests {
         assert!(warning.is_some());
     }
 
+    fn screen(index: u32, id: &str) -> Display {
+        Display { index, id: id.into(), name: String::new(), x: 0, y: 0, width: 1, height: 1, primary: false }
+    }
+
+    #[test]
+    fn a_screen_is_found_by_its_monitor_and_never_by_its_number() {
+        let mut displays = DisplayConfig::default();
+        let before = [screen(3, "timer"), screen(4, "teles")];
+        assert!(displays.find_tv(&before).is_err(), "nobody has chosen it yet");
+
+        displays.monitors = MonitorIds { tv: "teles".into(), timer: "timer".into(), ..Default::default() };
+        assert_eq!(displays.find_tv(&before).unwrap().index, 4);
+        // Windows swapped the numbers after reconnecting a cable.
+        let after = [screen(4, "timer"), screen(3, "teles")];
+        assert_eq!(displays.find_tv(&after).unwrap().id, "teles");
+        // The TVs are off: the timer, now number 4, must not take their place.
+        assert!(displays.find_tv(&after[..1]).unwrap_err().to_string().contains("número 4"));
+        assert!(displays.find_tv(&[screen(1, "teles"), screen(2, "teles")]).is_err());
+
+        displays.update_numbers(&after);
+        assert_eq!((displays.tv, displays.timer), (3, 4));
+    }
+
+    #[test]
+    fn the_timer_screen_is_protected_by_its_monitor() {
+        let mut config = Config::simulated();
+        // Old numbers may coincide without being the same screen.
+        config.displays.tv = config.displays.timer;
+        assert_eq!(config.check_valid(), Ok(()));
+        config.displays.monitors.tv = config.displays.monitors.timer.clone();
+        assert!(config.check_valid().is_err());
+    }
+
     #[test]
     fn real_defaults_list_what_is_still_unknown() {
-        assert_eq!(Config::default().missing(false).len(), 7);
-        assert_eq!(Config::default().missing(true).len(), 4);
+        assert_eq!(Config::default().missing(false).len(), 9);
+        assert_eq!(Config::default().missing(true).len(), 6);
         assert!(Config::simulated().missing(false).is_empty());
     }
 

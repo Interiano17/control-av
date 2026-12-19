@@ -18,6 +18,7 @@ export const commands = {
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
+	listDisplays: (options?: InvokeOptions) => __TAURI_INVOKE<DisplayList>("list_displays", undefined, options),
 	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 	dismissUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_update", undefined, options),
 	/** `None` outside development builds, which hides the simulator panel. */
@@ -104,6 +105,22 @@ export type Config = {
 	timing: TimingConfig,
 };
 
+export type Display = {
+	/**
+	 *  Number in the name Windows gives to programs, like `\\.\DISPLAY4`. It may change when cables are
+	 *  reconnected, and Settings in Windows may show another one.
+	 */
+	index: number,
+	/**  Identifies the monitor and the port it is connected to. Empty if Windows does not know it. */
+	id: string,
+	name: string,
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+	primary: boolean,
+};
+
 export type DisplayConfig = {
 	app: number,
 	operator: number,
@@ -111,6 +128,14 @@ export type DisplayConfig = {
 	timer: number,
 	tv: number,
 	expectedCount: number,
+	/**  Which monitor each one is. The numbers above are only how they were numbered last time. */
+	monitors: MonitorIds,
+};
+
+export type DisplayList = {
+	displays: Display[],
+	/**  `false` when they are only shown to compare, because the app still uses simulated ones. */
+	selectable: boolean,
 };
 
 export type Fault = {
@@ -147,6 +172,13 @@ export type LogLevel = "info" | "ok" | "error";
 
 /**  States where nothing is wrong. */
 export type Mode = "idle" | "speakerOnTv" | "imageShown" | "assignmentPreparing" | "assignmentLive";
+
+export type MonitorIds = {
+	app: string,
+	operator: string,
+	timer: string,
+	tv: string,
+};
 
 export type ObsConfig = {
 	host: string,
@@ -324,6 +356,7 @@ export type MockCommandHandlers = {
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
     listScenes: () => string[] | Promise<string[]>,
+    listDisplays: () => DisplayList | Promise<DisplayList>,
     installUpdate: () => null | Promise<null>,
     dismissUpdate: () => void | Promise<void>,
     getSimulator: () => SimulatorState | null | Promise<SimulatorState | null>,
@@ -423,6 +456,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "get_config": calls.push({ command: "getConfig", args }); return mockCommandHandler(mockHandlers.getConfig, "get_config", args);
             case "save_config": calls.push({ command: "saveConfig", args }); return mockCommandHandler(mockHandlers.saveConfig, "save_config", args);
             case "list_scenes": calls.push({ command: "listScenes", args }); return mockCommandHandler(mockHandlers.listScenes, "list_scenes", args);
+            case "list_displays": calls.push({ command: "listDisplays", args }); return mockCommandHandler(mockHandlers.listDisplays, "list_displays", args);
             case "install_update": calls.push({ command: "installUpdate", args }); return mockCommandHandler(mockHandlers.installUpdate, "install_update", args);
             case "dismiss_update": calls.push({ command: "dismissUpdate", args }); return mockCommandHandler(mockHandlers.dismissUpdate, "dismiss_update", args);
             case "get_simulator": calls.push({ command: "getSimulator", args }); return mockCommandHandler(mockHandlers.getSimulator, "get_simulator", args);

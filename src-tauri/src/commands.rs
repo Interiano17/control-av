@@ -6,7 +6,7 @@ use tauri::State;
 
 use crate::checks::CheckItem;
 use crate::config::Config;
-use crate::machine::runner::{Engine, Snapshot};
+use crate::machine::runner::{DisplayList, Engine, Snapshot};
 use crate::machine::state::Action;
 use crate::platform::mock::{MockSystem, SimulatorChange, SimulatorState};
 
@@ -66,6 +66,11 @@ pub async fn save_config(engine: EngineState<'_>, config: Config) -> Result<(), 
 #[tauri::command]
 pub async fn list_scenes(engine: EngineState<'_>) -> Result<Vec<String>, String> {
     Ok(engine.scenes().await)
+}
+
+#[tauri::command]
+pub async fn list_displays(engine: EngineState<'_>) -> Result<DisplayList, String> {
+    engine.displays().await
 }
 
 #[tauri::command]

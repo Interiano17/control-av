@@ -335,6 +335,8 @@ async fn the_system_check_reports_each_problem() {
             "Escenas de OBS",
             "Reunión de Zoom",
             "Nuestra cámara en Zoom",
+            // Without the TVs it cannot be on them.
+            "Segunda ventana de Zoom",
             "Ventana multimedia de JW Library"
         ]
     );

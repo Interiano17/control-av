@@ -38,6 +38,7 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::get_config,
             commands::save_config,
             commands::list_scenes,
+            commands::list_displays,
             commands::install_update,
             commands::dismiss_update,
             commands::get_simulator,

@@ -1,22 +1,18 @@
 <script lang="ts">
   import { errorText } from "../lib/app-state.svelte";
-  import { commands, type Config } from "../lib/bindings";
+  import { commands, type Config, type DisplayList } from "../lib/bindings";
+  import DisplayMap from "./DisplayMap.svelte";
   import Modal from "./Modal.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
   let config = $state<Config | null>(null);
   let scenes = $state.raw<string[]>([]);
+  let displays = $state.raw<DisplayList | null>(null);
+  let displayProblem = $state<string | null>(null);
   let problem = $state<string | null>(null);
   let saving = $state(false);
 
-  const displayFields = [
-    ["app", "Esta app (laptop)"],
-    ["operator", "Monitor del equipo AV"],
-    ["timer", "Timer (no se toca)"],
-    ["tv", "Teles"],
-    ["expectedCount", "Cuántas pantallas debe haber"],
-  ] as const;
   const windowFields = [
     ["zoomMain", "Ventana principal de Zoom"],
     ["zoomSecond", "Segunda ventana de Zoom"],
@@ -36,9 +32,19 @@
     ["endAssignment", "Terminar asignación"],
   ] as const;
 
+  async function readDisplays() {
+    displayProblem = null;
+    try {
+      displays = await commands.listDisplays();
+    } catch (error) {
+      displayProblem = errorText(error);
+    }
+  }
+
   async function load() {
     try {
       config = await commands.getConfig();
+      await readDisplays();
       scenes = await commands.listScenes();
     } catch (error) {
       problem = errorText(error);
@@ -68,10 +74,14 @@
     <form id="settings-form" onsubmit={save}>
       <fieldset>
         <legend>Pantallas</legend>
-        <div class="grid">
-          {#each displayFields as [key, label] (key)}
-            <label>{label}<input type="number" min="1" max="16" required bind:value={config.displays[key]} /></label>
-          {/each}
+        {#if displayProblem}<p class="problem" role="alert">{displayProblem}</p>{/if}
+        {#if displays}<DisplayMap list={displays} bind:config={config.displays} />{/if}
+        <div class="grid below">
+          <label>
+            Cuántas pantallas debe haber
+            <input type="number" min="1" max="16" required bind:value={config.displays.expectedCount} />
+          </label>
+          <button type="button" onclick={readDisplays}>Volver a leer las pantallas</button>
         </div>
       </fieldset>
 
@@ -177,6 +187,10 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: end;
     gap: 10px 14px;
+  }
+
+  .below {
+    margin-top: 10px;
   }
 
   .three {
