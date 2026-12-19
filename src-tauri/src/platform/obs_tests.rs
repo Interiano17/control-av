@@ -1,0 +1,207 @@
+//! The real client against a small server that speaks like OBS.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_websockets::{CloseCode, Message, ServerBuilder};
+
+use super::*;
+
+const ID: &str = "00000000-0000-0000-0000-000000000000";
+
+#[derive(Clone)]
+struct FakeObs {
+    version: &'static str,
+    refuses_password: bool,
+    /// Stops answering, as if OBS were frozen, after this many requests.
+    answers: u32,
+    attempts: Arc<AtomicU32>,
+    scene: Arc<Mutex<String>>,
+}
+
+impl Default for FakeObs {
+    fn default() -> Self {
+        Self {
+            version: "30.2.3",
+            refuses_password: false,
+            answers: u32::MAX,
+            attempts: Arc::default(),
+            scene: Arc::new(Mutex::new("Cámara".into())),
+        }
+    }
+}
+
+impl FakeObs {
+    async fn start(&self) -> (ObsConfig, JoinHandle<()>) {
+        self.start_on(0).await
+    }
+
+    async fn start_on(&self, port: u16) -> (ObsConfig, JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake = self.clone();
+        // Aborting the task closes the port and the connection, like closing OBS.
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                fake.attempts.fetch_add(1, Ordering::SeqCst);
+                fake.serve(stream).await;
+            }
+        });
+        (ObsConfig { port, password: "clave".into(), ..Default::default() }, task)
+    }
+
+    async fn serve(&self, stream: tokio::net::TcpStream) {
+        let Ok((_, mut socket)) = ServerBuilder::new().accept(stream).await else { return };
+        let auth = json!({ "challenge": "abc", "salt": "def" });
+        let hello =
+            json!({ "op": 0, "d": { "obsWebSocketVersion": "5.5.2", "rpcVersion": 1, "authentication": auth } });
+        let _ = socket.send(Message::text(hello.to_string())).await;
+        let mut answers = 0;
+        while let Some(Ok(message)) = socket.next().await {
+            let Some(text) = message.as_text() else { return };
+            let message: Value = serde_json::from_str(text).unwrap();
+            let reply = if message["op"] == 1 {
+                assert!(message["d"]["authentication"].is_string());
+                if self.refuses_password {
+                    let code = CloseCode::try_from(4009).unwrap();
+                    let _ = socket.send(Message::close(Some(code), "Authentication failed.")).await;
+                    return;
+                }
+                json!({ "op": 2, "d": { "negotiatedRpcVersion": 1 } })
+            } else {
+                answers += 1;
+                if answers > self.answers {
+                    continue;
+                }
+                let request = &message["d"];
+                let data = self.answer(request);
+                json!({ "op": 7, "d": {
+                    "requestType": request["requestType"],
+                    "requestId": request["requestId"],
+                    "requestStatus": { "result": true, "code": 100 },
+                    "responseData": data,
+                } })
+            };
+            let _ = socket.send(Message::text(reply.to_string())).await;
+        }
+    }
+
+    fn answer(&self, request: &Value) -> Value {
+        let mut scene = self.scene.lock().unwrap();
+        match request["requestType"].as_str().unwrap() {
+            "GetVersion" => json!({
+                "obsVersion": self.version, "obsWebSocketVersion": "5.5.2", "rpcVersion": 1,
+                "availableRequests": [], "supportedImageFormats": [], "platform": "test", "platformDescription": "test",
+            }),
+            "GetSceneList" => json!({
+                "currentProgramSceneName": *scene, "currentProgramSceneUuid": ID,
+                "currentPreviewSceneName": null, "currentPreviewSceneUuid": null,
+                "scenes": [
+                    { "sceneName": "Teles", "sceneUuid": ID, "sceneIndex": 0 },
+                    { "sceneName": "Cámara", "sceneUuid": ID, "sceneIndex": 1 },
+                ],
+            }),
+            "GetCurrentProgramScene" => json!({ "sceneName": *scene, "sceneUuid": ID }),
+            "SetCurrentProgramScene" => {
+                *scene = request["requestData"]["sceneName"].as_str().unwrap().into();
+                Value::Null
+            }
+            other => panic!("unexpected request: {other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn lists_reads_and_changes_scenes() {
+    let (config, _task) = FakeObs::default().start().await;
+    let obs = ObsWebSocket::default();
+    obs.connect(&config).await.unwrap();
+    assert!(obs.is_connected().await);
+    assert_eq!(obs.scenes().await.unwrap(), ["Cámara", "Teles"], "same order as the list in OBS");
+    assert_eq!(obs.current_scene().await.unwrap(), "Cámara");
+    obs.set_scene("Teles").await.unwrap();
+    assert_eq!(obs.current_scene().await.unwrap(), "Teles");
+    assert_eq!(obs.set_scene("Otra").await, Err(PlatformError::SceneNotFound("Otra".into())));
+}
+
+#[tokio::test]
+async fn closing_obs_is_noticed_and_opening_it_again_works() {
+    let fake = FakeObs::default();
+    let (config, task) = fake.start().await;
+    let obs = ObsWebSocket::default();
+    obs.connect(&config).await.unwrap();
+
+    task.abort();
+    let _ = task.await;
+    assert!(!obs.is_connected().await);
+    assert_eq!(obs.set_scene("Teles").await, Err(PlatformError::ObsDisconnected));
+    assert_eq!(obs.reconnect(&config).await, Err(PlatformError::ObsDisconnected));
+
+    let (config, _task) = fake.start_on(config.port).await;
+    assert!(!obs.is_connected().await, "it only connects when asked");
+    obs.reconnect(&config).await.unwrap();
+    assert!(obs.is_connected().await);
+}
+
+#[tokio::test]
+async fn a_rejected_password_is_not_tried_over_and_over() {
+    let fake = FakeObs { refuses_password: true, ..Default::default() };
+    let (mut config, _task) = fake.start().await;
+    let obs = ObsWebSocket::default();
+    for _ in 0..3 {
+        assert_eq!(obs.reconnect(&config).await, Err(PlatformError::ObsPassword));
+    }
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+    // "Revisar sistema" does insist, and so do new settings.
+    assert_eq!(obs.connect(&config).await, Err(PlatformError::ObsPassword));
+    config.password = "otra".into();
+    assert_eq!(obs.reconnect(&config).await, Err(PlatformError::ObsPassword));
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn an_old_obs_is_explained() {
+    let (config, _task) = FakeObs { version: "30.0.2", ..Default::default() }.start().await;
+    assert_eq!(ObsWebSocket::default().connect(&config).await, Err(PlatformError::ObsOutdated));
+}
+
+#[tokio::test]
+async fn a_frozen_obs_does_not_freeze_the_app() {
+    let (config, _task) = FakeObs { answers: 1, ..Default::default() }.start().await;
+    let obs = ObsWebSocket::default();
+    obs.connect(&config).await.unwrap();
+    assert!(!obs.is_connected().await);
+    assert!(
+        matches!(obs.set_scene("Teles").await, Err(PlatformError::Other(message)) if message.contains("no respondió"))
+    );
+}
+
+#[test]
+fn addresses_are_understood_as_people_write_them() {
+    let hosts = |host: &str| Address { host: host.into(), port: 1, password: String::new() }.hosts();
+    assert_eq!(hosts("localhost"), ["127.0.0.1", "[::1]"]);
+    assert_eq!(hosts("::1"), ["[::1]"]);
+    assert_eq!(hosts("192.168.1.5"), ["192.168.1.5"]);
+}
+
+/// Against the OBS that is open on this computer. It changes the scene and puts it back.
+/// `CONTROL_AV_OBS_PASSWORD=... CONTROL_AV_OBS_PORT=4455 cargo test --features real-equipment real_obs -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs OBS open with its WebSocket server on"]
+async fn real_obs_changes_scenes() {
+    let password = std::env::var("CONTROL_AV_OBS_PASSWORD").unwrap_or_default();
+    let port = std::env::var("CONTROL_AV_OBS_PORT").map_or(4455, |port| port.parse().unwrap());
+    let obs = ObsWebSocket::default();
+    obs.connect(&ObsConfig { port, password, ..Default::default() }).await.unwrap();
+    let (scenes, before) = (obs.scenes().await.unwrap(), obs.current_scene().await.unwrap());
+    println!("scenes: {scenes:?}, current: {before}");
+    for scene in scenes.iter().chain([&before]) {
+        obs.set_scene(scene).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(&obs.current_scene().await.unwrap(), scene);
+    }
+}

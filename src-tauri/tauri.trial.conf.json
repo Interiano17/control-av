@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Control AV Pruebas",
+  "identifier": "com.controlav.app.trial",
+  "app": {
+    "windows": [
+      {
+        "title": "Control AV Pruebas",
+        "width": 1080,
+        "height": 760,
+        "minWidth": 720,
+        "minHeight": 560,
+        "alwaysOnTop": true
+      }
+    ]
+  },
+  "bundle": { "createUpdaterArtifacts": false }
+}

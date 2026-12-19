@@ -30,6 +30,14 @@ if (!version || tag !== `v${version}`) {
   fail(`El tag es ${tag}, pero la versión en src-tauri/Cargo.toml es ${version}.`);
 }
 if (!pubkey) fail("Falta la llave pública en src-tauri/tauri.conf.json. Revisa docs/releasing.md.");
+
+// The published app must not control real equipment yet. Only the trial one does.
+const defaults = read("src-tauri/Cargo.toml").match(/^default\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "";
+const builds = read(".github/workflows/release.yml") + read("src-tauri/tauri.conf.json") + read("package.json");
+if (/real-equipment/.test(defaults + builds) || /--all-features/.test(builds)) {
+  fail("La versión publicada activaría el control del equipo real (real-equipment). Revisa docs/releasing.md.");
+}
+
 const expected = keyId(pubkey, "La llave pública");
 
 if (mode === "manifest") {

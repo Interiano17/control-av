@@ -29,6 +29,7 @@ fn ipc() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             commands::get_snapshot,
             commands::run_action,
+            commands::confirm_zoom_task,
             commands::prepare_assignment,
             commands::choose_participant,
             commands::save_assignment,
@@ -56,17 +57,23 @@ pub fn run() {
         .setup(move |app| {
             ipc.mount_events(app)?;
 
-            // Simulated settings live in their own folder, so they never mix with the real ones.
-            let dir = app.path().app_data_dir()?.join("simulated");
+            // `real-equipment` in an installed app is only for the trial one.
+            let published = !cfg!(debug_assertions);
+            let trial = cfg!(feature = "real-equipment");
+            if published && trial && !app.config().identifier.ends_with(".trial") {
+                return Err("real-equipment must be built with tauri.trial.conf.json".into());
+            }
+
             let simulator = MockSystem::new(SIMULATED_DELAY);
             let handle = app.handle().clone();
+            let mut platform = platform::assemble(&simulator);
+            let sources = platform.sources;
+            let dir = sources.data_dir(&app.path().app_data_dir()?);
             // Published builds update for real. In development everything is simulated.
-            let published = !cfg!(debug_assertions);
-            let mut platform = simulator.platform();
             if published {
                 platform.updater = Arc::new(GithubUpdater::new(handle.clone()));
             }
-            let mut engine = Engine::new(platform, &dir, Config::simulated(), true, move |snapshot| {
+            let mut engine = Engine::new(platform, &dir, Config::defaults_for(sources), move |snapshot| {
                 let _ = SnapshotChanged(snapshot).emit(&handle);
             });
             // Remove this once `ZoomController` is real, so a meeting blocks the installation.
@@ -77,8 +84,18 @@ pub fn run() {
             app.manage(simulator);
             app.manage(engine.clone());
 
-            let updates = engine.clone();
-            tauri::async_runtime::spawn(async move { updates.check_for_update().await });
+            // The trial app would find the published one and install it.
+            if !trial {
+                let updates = engine.clone();
+                tauri::async_runtime::spawn(async move { updates.check_for_update().await });
+            }
+            let obs = engine.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(REFRESH_INTERVAL).await;
+                    obs.reconnect().await;
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 engine.connect().await;
                 loop {

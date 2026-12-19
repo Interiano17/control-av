@@ -32,3 +32,6 @@ jobs:
       - run: npm test
       - run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      # The trial app, with the parts that control real equipment.
+      - run: cargo clippy --locked --all-targets --features real-equipment --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --locked --features real-equipment --manifest-path src-tauri/Cargo.toml

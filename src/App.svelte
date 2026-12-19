@@ -9,6 +9,7 @@
   import StatusBar from "./components/StatusBar.svelte";
   import SystemCheck from "./components/SystemCheck.svelte";
   import UpdateNotice from "./components/UpdateNotice.svelte";
+  import ZoomTask from "./components/ZoomTask.svelte";
   import { createApp, errorText } from "./lib/app-state.svelte";
 
   const app = createApp();
@@ -54,13 +55,16 @@
       {#if snapshot.state.kind === "error"}
         <ErrorPanel {app} error={snapshot.state} />
       {/if}
+      {#if snapshot.zoomTask}
+        <ZoomTask {app} task={snapshot.zoomTask} />
+      {/if}
       <div class="sections">
         <SpeakerSection {app} />
         <AssignmentSection {app} {snapshot} />
       </div>
       <ActionLog entries={snapshot.log} />
       {#if app.simulator}
-        <SimulatorPanel {app} simulator={app.simulator} />
+        <SimulatorPanel {app} simulator={app.simulator} sources={snapshot.sources} />
       {/if}
     {:else if !app.notice}
       <p class="muted">Abriendo…</p>

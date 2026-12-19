@@ -79,10 +79,12 @@ impl Engine {
         if self.ignore_meeting {
             return None;
         }
-        match within(READ_LIMIT, self.platform.zoom.in_meeting()).await {
+        let unknown = || Some("No se pudo comprobar si Zoom está en una reunión.".into());
+        let Some(zoom) = &self.platform.zoom else { return unknown() };
+        match within(READ_LIMIT, zoom.in_meeting()).await {
             Ok(false) => None,
             Ok(true) => Some("Se podrá instalar cuando termine la reunión de Zoom.".into()),
-            Err(_) => Some("No se pudo comprobar si Zoom está en una reunión.".into()),
+            Err(_) => unknown(),
         }
     }
 

@@ -1,8 +1,9 @@
 //! What the app needs from Windows, OBS and Zoom. The state machine only knows these traits.
 //!
-//! Real implementations will live under `#[cfg(windows)]`. Until then every build uses `mock`,
-//! except for updates, which are real in published builds.
+//! Published builds only use `mock`, except for updates. The `real-equipment` feature, meant for the
+//! trial app, replaces the parts that already have a real implementation.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,13 +12,61 @@ use specta::Type;
 
 use crate::config::{ObsConfig, WindowPattern};
 
+use mock::MockSystem;
+
 pub mod mock;
+#[cfg(feature = "real-equipment")]
+mod obs;
+
+/// Where the answers of each part come from, so the interface never passes one off as another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    Simulated,
+    Real,
+    /// The app does not control it. The volunteer does.
+    ByHand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Sources {
+    pub obs: Source,
+    pub displays: Source,
+    pub windows: Source,
+    pub zoom: Source,
+}
+
+impl Sources {
+    pub const SIMULATED: Self = Self {
+        obs: Source::Simulated,
+        displays: Source::Simulated,
+        windows: Source::Simulated,
+        zoom: Source::Simulated,
+    };
+
+    /// Settings of simulated equipment never mix with the real ones.
+    pub fn data_dir(self, base: &Path) -> PathBuf {
+        if self == Self::SIMULATED {
+            base.join("simulated")
+        } else if [self.obs, self.displays, self.windows, self.zoom].contains(&Source::Simulated) {
+            base.join("mixed")
+        } else {
+            base.into()
+        }
+    }
+}
 
 /// Messages reach the volunteer, so they are in Spanish and avoid jargon.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum PlatformError {
     #[error("No hay conexión con OBS. Revisa que esté abierto.")]
     ObsDisconnected,
+    #[cfg(feature = "real-equipment")]
+    #[error("OBS no aceptó la contraseña. Revísala en Configuración.")]
+    ObsPassword,
+    #[cfg(feature = "real-equipment")]
+    #[error("Esta versión de OBS es muy antigua. Actualízalo a la 30.2 o a una posterior.")]
+    ObsOutdated,
     #[error("OBS no tiene una escena llamada \"{0}\".")]
     SceneNotFound(String),
     #[error("No se encontró la ventana: {0}.")]
@@ -71,7 +120,10 @@ pub struct Participant {
 
 #[async_trait]
 pub trait Obs: Send + Sync {
+    /// Does nothing if it is already connected with these settings.
     async fn connect(&self, config: &ObsConfig) -> Result<()>;
+    /// Same as `connect`, for calling on a timer: it does not insist with a rejected password.
+    async fn reconnect(&self, config: &ObsConfig) -> Result<()>;
     async fn is_connected(&self) -> bool;
     async fn scenes(&self) -> Result<Vec<String>>;
     async fn current_scene(&self) -> Result<String>;
@@ -121,6 +173,51 @@ pub struct Platform {
     pub obs: Arc<dyn Obs>,
     pub displays: Arc<dyn Displays>,
     pub windows: Arc<dyn WindowManager>,
-    pub zoom: Arc<dyn ZoomController>,
+    /// `None` while the volunteer does it by hand. A simulated Zoom next to real equipment would
+    /// say that somebody was spotlighted when nothing happened.
+    pub zoom: Option<Arc<dyn ZoomController>>,
     pub updater: Arc<dyn Updater>,
+    pub sources: Sources,
+}
+
+/// The parts this build uses. The only place that decides what is real.
+#[cfg(not(feature = "real-equipment"))]
+pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
+    simulator.platform()
+}
+
+/// The parts this build uses. The only place that decides what is real.
+#[cfg(feature = "real-equipment")]
+pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
+    let simulated = simulator.platform();
+    Platform {
+        obs: Arc::new(obs::ObsWebSocket::default()),
+        zoom: None,
+        sources: Sources { obs: Source::Real, zoom: Source::ByHand, ..simulated.sources },
+        ..simulated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_of_equipment_has_its_own_folder() {
+        let base = Path::new("data");
+        let real = Sources { obs: Source::Real, displays: Source::Real, windows: Source::Real, zoom: Source::ByHand };
+        assert_eq!(Sources::SIMULATED.data_dir(base), base.join("simulated"));
+        assert_eq!(Sources { windows: Source::Simulated, ..real }.data_dir(base), base.join("mixed"));
+        assert_eq!(real.data_dir(base), base);
+    }
+
+    #[test]
+    fn real_equipment_needs_the_feature() {
+        let sources = assemble(&MockSystem::new(std::time::Duration::ZERO)).sources;
+        if cfg!(feature = "real-equipment") {
+            assert_eq!((sources.obs, sources.zoom), (Source::Real, Source::ByHand));
+        } else {
+            assert_eq!(sources, Sources::SIMULATED);
+        }
+    }
 }

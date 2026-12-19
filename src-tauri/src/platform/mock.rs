@@ -151,8 +151,9 @@ impl MockSystem {
             obs: self.clone(),
             displays: self.clone(),
             windows: self.clone(),
-            zoom: self.clone(),
+            zoom: Some(self.clone()),
             updater: self.clone(),
+            sources: Sources::SIMULATED,
         }
     }
 
@@ -294,6 +295,10 @@ impl Obs for MockSystem {
         } else {
             Err(PlatformError::ObsDisconnected)
         }
+    }
+
+    async fn reconnect(&self, config: &ObsConfig) -> Result<()> {
+        self.connect(config).await
     }
 
     async fn is_connected(&self) -> bool {

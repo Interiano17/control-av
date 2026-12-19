@@ -12,9 +12,15 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Controls the real equipment. Only for the trial app: `scripts/check-release.mjs` stops a release
+# that turns it on. See docs/releasing.md.
+real-equipment = ["dep:obws"]
+
 [dependencies]
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+obws = { version = "0.15", features = ["events"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
@@ -27,4 +33,6 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
+futures-util = { version = "0.3", features = ["sink"] }
+tokio = { version = "1", features = ["net", "test-util"] }
+tokio-websockets = { version = "0.13", features = ["fastrand", "server", "sha1_smol"] }

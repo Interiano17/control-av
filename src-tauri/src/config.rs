@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
+use crate::platform::{Source, Sources};
 use crate::storage::{self, Loaded};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -175,6 +176,18 @@ impl Config {
         }
     }
 
+    /// First settings for this equipment. What is real starts empty, never with simulated names.
+    pub fn defaults_for(sources: Sources) -> Self {
+        let from = |source| if source == Source::Simulated { Self::simulated() } else { Self::default() };
+        Self {
+            displays: from(sources.displays).displays,
+            obs: from(sources.obs).obs,
+            windows: from(sources.windows).windows,
+            zoom: from(sources.zoom).zoom,
+            ..Default::default()
+        }
+    }
+
     /// Settings that make no sense and must not be saved.
     pub fn check_valid(&self) -> Result<(), String> {
         let displays = &self.displays;
@@ -193,17 +206,19 @@ impl Config {
         Ok(())
     }
 
-    /// Settings still empty, in words the volunteer can read.
-    pub fn missing(&self) -> Vec<&'static str> {
+    /// Settings still empty, in words the volunteer can read. With Zoom by hand, the ones that
+    /// only serve to control it are not needed.
+    pub fn missing(&self, zoom_by_hand: bool) -> Vec<&'static str> {
         let windows = &self.windows;
+        let for_zoom = |empty: bool| empty && !zoom_by_hand;
         [
             (self.obs.tv_scene.trim().is_empty(), "escena de las teles en OBS"),
             (self.obs.webcam_scene.trim().is_empty(), "escena de la cámara en OBS"),
-            (windows.zoom_main.is_empty(), "ventana principal de Zoom"),
+            (for_zoom(windows.zoom_main.is_empty()), "ventana principal de Zoom"),
             (windows.zoom_second.is_empty(), "segunda ventana de Zoom"),
-            (windows.zoom_participants.is_empty(), "panel de participantes de Zoom"),
+            (for_zoom(windows.zoom_participants.is_empty()), "panel de participantes de Zoom"),
             (windows.jw_media.is_empty(), "ventana multimedia de JW Library"),
-            (self.zoom.own_name.trim().is_empty(), "nombre de esta laptop en Zoom"),
+            (for_zoom(self.zoom.own_name.trim().is_empty()), "nombre de esta laptop en Zoom"),
         ]
         .into_iter()
         .filter_map(|(empty, label)| empty.then_some(label))
@@ -351,7 +366,17 @@ mod tests {
 
     #[test]
     fn real_defaults_list_what_is_still_unknown() {
-        assert_eq!(Config::default().missing().len(), 7);
-        assert!(Config::simulated().missing().is_empty());
+        assert_eq!(Config::default().missing(false).len(), 7);
+        assert_eq!(Config::default().missing(true).len(), 4);
+        assert!(Config::simulated().missing(false).is_empty());
+    }
+
+    #[test]
+    fn real_parts_never_start_with_simulated_names() {
+        assert_eq!(Config::defaults_for(Sources::SIMULATED), Config::simulated());
+        let real_obs = Sources { obs: Source::Real, zoom: Source::ByHand, ..Sources::SIMULATED };
+        let config = Config::defaults_for(real_obs);
+        assert_eq!(config.windows, Config::simulated().windows);
+        assert_eq!((config.obs, config.zoom), (ObsConfig::default(), ZoomConfig::default()));
     }
 }

@@ -7,14 +7,25 @@ use specta::Type;
 
 use crate::config::{Config, WindowPattern};
 use crate::machine::sequences::{own_participant, within};
-use crate::platform::{Platform, PlatformError, Result};
+use crate::platform::{Platform, PlatformError, Result, Source, ZoomController};
 
 const LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckStatus {
+    Ok,
+    Problem,
+    /// The app cannot check it. The volunteer has to look.
+    ByHand,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct CheckItem {
     pub label: String,
-    pub ok: bool,
+    /// A green light on something simulated says nothing about the real equipment.
+    pub source: Source,
+    pub status: CheckStatus,
     /// What was found, or what to do about it.
     pub detail: String,
 }
@@ -23,7 +34,8 @@ pub struct CheckItem {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct Health {
     pub obs: bool,
-    pub zoom: bool,
+    /// `None` when the app does not control Zoom and cannot know.
+    pub zoom: Option<bool>,
     pub jw: bool,
     pub displays: bool,
 }
@@ -35,18 +47,19 @@ pub async fn health(platform: &Platform, config: &Config) -> Health {
         }
         Ok(platform.windows.find(&config.windows.jw_media).await?.is_some())
     };
+    let zoom = async {
+        match &platform.zoom {
+            Some(zoom) => Some(within(LIMIT, zoom.in_meeting()).await.unwrap_or(false)),
+            None => None,
+        }
+    };
     let (obs, zoom, jw, displays) = tokio::join!(
         within(LIMIT, async { Ok(platform.obs.is_connected().await) }),
-        within(LIMIT, platform.zoom.in_meeting()),
+        zoom,
         within(LIMIT, jw),
         within(LIMIT, check_displays(platform, config)),
     );
-    Health {
-        obs: obs.unwrap_or(false),
-        zoom: zoom.unwrap_or(false),
-        jw: jw.unwrap_or(false),
-        displays: displays.is_ok(),
-    }
+    Health { obs: obs.unwrap_or(false), zoom, jw: jw.unwrap_or(false), displays: displays.is_ok() }
 }
 
 async fn check_displays(platform: &Platform, config: &Config) -> Result<String> {
@@ -90,69 +103,78 @@ async fn check_window(platform: &Platform, pattern: &WindowPattern, display: u32
     Ok(format!("En {place}"))
 }
 
+fn item(label: &str, source: Source, result: Result<String>) -> CheckItem {
+    let (status, detail) = match result {
+        Ok(detail) => (CheckStatus::Ok, detail),
+        Err(error) => (CheckStatus::Problem, error.to_string()),
+    };
+    CheckItem { label: label.into(), source, status, detail }
+}
+
+fn by_hand(label: &str, detail: &str) -> CheckItem {
+    CheckItem { label: label.into(), source: Source::ByHand, status: CheckStatus::ByHand, detail: detail.into() }
+}
+
+async fn check_meeting(zoom: &dyn ZoomController) -> Result<String> {
+    if zoom.in_meeting().await? {
+        Ok("En una reunión".into())
+    } else {
+        Err(PlatformError::NotInMeeting)
+    }
+}
+
+async fn check_camera(platform: &Platform, config: &Config) -> Result<String> {
+    let own = own_participant(platform, config).await?;
+    if own.video_on {
+        Ok("Encendida".into())
+    } else {
+        Err(PlatformError::CameraOff(own.name))
+    }
+}
+
 pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem> {
     let (windows, displays) = (&config.windows, &config.displays);
-    let settings = async {
-        let missing = config.missing();
-        if missing.is_empty() {
-            Ok("Completa".into())
-        } else {
-            Err(PlatformError::Other(format!("Falta: {}.", missing.join(", "))))
-        }
+    let sources = platform.sources;
+    let missing = config.missing(platform.zoom.is_none());
+    let settings = if missing.is_empty() {
+        Ok("Completa".into())
+    } else {
+        Err(PlatformError::Other(format!("Falta: {}.", missing.join(", "))))
     };
     let obs = async {
         platform.obs.connect(&config.obs).await?;
         Ok("Conectado".into())
     };
-    let meeting = async {
-        if platform.zoom.in_meeting().await? {
-            Ok("En una reunión".into())
-        } else {
-            Err(PlatformError::NotInMeeting)
-        }
-    };
-    let camera = async {
-        let own = own_participant(platform, config).await?;
-        if own.video_on {
-            Ok("Encendida".into())
-        } else {
-            Err(PlatformError::CameraOff(own.name))
-        }
-    };
 
     // One at a time: reading the scenes needs the OBS connection made just before.
-    let results = [
-        ("Configuración", within(LIMIT, settings).await),
-        ("Pantallas", within(LIMIT, check_displays(platform, config)).await),
-        ("OBS", within(LIMIT, obs).await),
-        ("Escenas de OBS", within(LIMIT, check_scenes(platform, config)).await),
-        ("Reunión de Zoom", within(LIMIT, meeting).await),
-        ("Nuestra cámara en Zoom", within(LIMIT, camera).await),
-        (
-            "Segunda ventana de Zoom",
-            within(LIMIT, check_window(platform, &windows.zoom_second, displays.tv, "las teles")).await,
-        ),
-        (
-            "Panel de participantes",
-            within(
-                LIMIT,
-                check_window(platform, &windows.zoom_participants, displays.operator, "el monitor del equipo AV"),
-            )
-            .await,
-        ),
-        (
-            "Ventana multimedia de JW Library",
-            within(LIMIT, check_window(platform, &windows.jw_media, displays.tv, "las teles")).await,
-        ),
+    let mut items = vec![
+        item("Configuración", Source::Real, settings),
+        item("Pantallas", sources.displays, within(LIMIT, check_displays(platform, config)).await),
+        item("OBS", sources.obs, within(LIMIT, obs).await),
+        item("Escenas de OBS", sources.obs, within(LIMIT, check_scenes(platform, config)).await),
     ];
-    results
-        .into_iter()
-        .map(|(label, result)| {
-            let (ok, detail) = match result {
-                Ok(detail) => (true, detail),
-                Err(error) => (false, error.to_string()),
-            };
-            CheckItem { label: label.into(), ok, detail }
-        })
-        .collect()
+    if let Some(zoom) = &platform.zoom {
+        let participants =
+            check_window(platform, &windows.zoom_participants, displays.operator, "el monitor del equipo AV");
+        items.extend([
+            item("Reunión de Zoom", sources.zoom, within(LIMIT, check_meeting(zoom.as_ref())).await),
+            item("Nuestra cámara en Zoom", sources.zoom, within(LIMIT, check_camera(platform, config)).await),
+            item("Panel de participantes", sources.windows, within(LIMIT, participants).await),
+        ]);
+    } else {
+        items.extend([
+            by_hand("Reunión de Zoom", "Mira en Zoom que la reunión esté abierta."),
+            by_hand("Nuestra cámara en Zoom", "Mira en Zoom que esté encendida."),
+        ]);
+    }
+    for (label, pattern) in
+        [("Segunda ventana de Zoom", &windows.zoom_second), ("Ventana multimedia de JW Library", &windows.jw_media)]
+    {
+        items.push(item(
+            label,
+            sources.windows,
+            within(LIMIT, check_window(platform, pattern, displays.tv, "las teles")).await,
+        ));
+    }
+    items
 }

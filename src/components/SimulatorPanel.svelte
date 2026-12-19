@@ -1,17 +1,22 @@
 <script lang="ts">
   import type { App } from "../lib/app-state.svelte";
-  import type { FaultKind, SimulatorState } from "../lib/bindings";
+  import type { FaultKind, SimulatorState, Sources } from "../lib/bindings";
 
-  let { app, simulator }: { app: App; simulator: SimulatorState } = $props();
+  let { app, simulator, sources }: { app: App; simulator: SimulatorState; sources: Sources } = $props();
 
   let after = $state(0);
 
-  const switches = $derived([
-    { kind: "obsConnected", label: "OBS abierto", on: simulator.obsConnected },
-    { kind: "inMeeting", label: "Zoom en reunión", on: simulator.inMeeting },
-    { kind: "jwOpen", label: "JW Library abierta", on: simulator.jwOpen },
-    { kind: "tvConnected", label: "Teles conectadas", on: simulator.tvConnected },
-  ] as const);
+  // Only what is really simulated: the other switches would do nothing.
+  const switches = $derived(
+    (
+      [
+        { kind: "obsConnected", label: "OBS abierto", on: simulator.obsConnected, source: sources.obs },
+        { kind: "inMeeting", label: "Zoom en reunión", on: simulator.inMeeting, source: sources.zoom },
+        { kind: "jwOpen", label: "JW Library abierta", on: simulator.jwOpen, source: sources.windows },
+        { kind: "tvConnected", label: "Teles conectadas", on: simulator.tvConnected, source: sources.displays },
+      ] as const
+    ).filter((item) => item.source === "simulated"),
+  );
   const faults: [FaultKind, string][] = [
     ["error", "Da error"],
     ["noEffect", "Dice que sí, pero no hace nada"],
@@ -22,7 +27,8 @@
 <details>
   <summary>Simulador (solo en desarrollo)</summary>
   <p>
-    En las teles se ve: <strong>{simulator.onTv}</strong>. Escena de OBS: <strong>{simulator.scene}</strong>.
+    En las teles se ve: <strong>{simulator.onTv}</strong>.
+    {#if sources.obs === "simulated"}Escena de OBS: <strong>{simulator.scene}</strong>.{/if}
   </p>
   <div class="columns">
     <div>
@@ -38,19 +44,21 @@
         </label>
       {/each}
     </div>
-    <div>
-      <h3>Cámaras en Zoom</h3>
-      {#each simulator.participants as person (person.id)}
-        <label>
-          <input
-            type="checkbox"
-            checked={person.videoOn}
-            onchange={(event) => app.simulate({ kind: "camera", id: person.id, on: event.currentTarget.checked })}
-          />
-          {person.name}{person.spotlighted ? " (destacado)" : ""}
-        </label>
-      {/each}
-    </div>
+    {#if sources.zoom === "simulated"}
+      <div>
+        <h3>Cámaras en Zoom</h3>
+        {#each simulator.participants as person (person.id)}
+          <label>
+            <input
+              type="checkbox"
+              checked={person.videoOn}
+              onchange={(event) => app.simulate({ kind: "camera", id: person.id, on: event.currentTarget.checked })}
+            />
+            {person.name}{person.spotlighted ? " (destacado)" : ""}
+          </label>
+        {/each}
+      </div>
+    {/if}
     <div>
       <h3>Provocar un fallo</h3>
       <label class="stacked">

@@ -1,7 +1,9 @@
 //! Whole sequences against the simulated system. Time is paused, so timeouts are instant.
 
 use super::*;
+use crate::checks::CheckStatus;
 use crate::platform::mock::{Fault, FaultKind, MockSystem, SimulatorChange};
+use crate::platform::Source;
 use crate::storage::test_dir;
 
 const JW: &str = "JW Library multimedia (simulado)";
@@ -23,10 +25,21 @@ impl Lab {
         let system = MockSystem::new(Duration::from_millis(50));
         let seen: Arc<Mutex<Vec<Snapshot>>> = Arc::default();
         let sink = seen.clone();
-        let engine = Engine::new(system.platform(), &test_dir(), config, true, move |snapshot| {
-            sink.lock().unwrap().push(snapshot)
-        });
+        let engine =
+            Engine::new(system.platform(), &test_dir(), config, move |snapshot| sink.lock().unwrap().push(snapshot));
         Self { engine: Arc::new(engine), system, seen }
+    }
+
+    /// Same system, but Zoom is left to the volunteer.
+    fn with_zoom_by_hand() -> Self {
+        let system = MockSystem::new(Duration::from_millis(50));
+        let platform = Platform {
+            zoom: None,
+            sources: Sources { zoom: Source::ByHand, ..Sources::SIMULATED },
+            ..system.platform()
+        };
+        let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
+        Self { engine: Arc::new(engine), system, seen: Arc::default() }
     }
 
     fn state(&self) -> AppState {
@@ -301,13 +314,19 @@ async fn missing_settings_are_explained() {
 #[tokio::test(start_paused = true)]
 async fn the_system_check_reports_each_problem() {
     let lab = Lab::new();
-    assert!(lab.engine.check_system().await.iter().all(|item| item.ok));
+    assert!(lab.engine.check_system().await.iter().all(|item| item.status == CheckStatus::Ok));
     lab.system.simulate(SimulatorChange::ObsConnected { on: false });
     lab.system.simulate(SimulatorChange::TvConnected { on: false });
     lab.system.simulate(SimulatorChange::JwOpen { on: false });
     lab.system.simulate(SimulatorChange::InMeeting { on: false });
-    let failed: Vec<String> =
-        lab.engine.check_system().await.into_iter().filter(|item| !item.ok).map(|item| item.label).collect();
+    let failed: Vec<String> = lab
+        .engine
+        .check_system()
+        .await
+        .into_iter()
+        .filter(|item| item.status == CheckStatus::Problem)
+        .map(|item| item.label)
+        .collect();
     assert_eq!(
         failed,
         [
@@ -320,14 +339,14 @@ async fn the_system_check_reports_each_problem() {
         ]
     );
     let health = lab.engine.snapshot().health;
-    assert_eq!(health, Health::default());
+    assert_eq!(health, Health { zoom: Some(false), ..Health::default() });
 }
 
 #[tokio::test(start_paused = true)]
 async fn settings_survive_a_restart() {
     let dir = test_dir();
     let system = MockSystem::new(Duration::ZERO);
-    let open = || Engine::new(system.platform(), &dir, Config::simulated(), true, |_| {});
+    let open = || Engine::new(system.platform(), &dir, Config::simulated(), |_| {});
     let mut config = Config::simulated();
     config.obs.tv_scene = "Partes".into();
     let engine = open();
@@ -415,7 +434,7 @@ async fn a_meeting_blocks_the_installation() {
 #[tokio::test(start_paused = true)]
 async fn only_the_simulated_meeting_can_be_ignored() {
     let system = MockSystem::new(Duration::ZERO);
-    let engine = Engine::new(system.platform(), &test_dir(), Config::simulated(), true, |_| {}).ignoring_meeting();
+    let engine = Engine::new(system.platform(), &test_dir(), Config::simulated(), |_| {}).ignoring_meeting();
     engine.check_for_update().await;
     assert_eq!(engine.snapshot().update.unwrap().blocked, None);
     engine.run(Action::PutSpeaker).await.unwrap();
@@ -501,4 +520,90 @@ async fn a_failed_update_can_be_tried_again() {
             lab.engine.install_update().await.unwrap();
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn case_one_works_with_zoom_by_hand() {
+    let lab = Lab::with_zoom_by_hand();
+    let task = || lab.engine.snapshot().zoom_task;
+    lab.run(Action::PutSpeaker).await;
+    assert_eq!(task(), None);
+
+    lab.run(Action::ShowImage).await;
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::ImageShown, JW));
+    assert_eq!(lab.scene(), "Audio y video");
+    assert!(task().unwrap().contains("destaca nuestra cámara"));
+    assert!(lab.system.spotlighted().is_empty(), "the app must not touch Zoom");
+
+    // Taking the image down does not depend on having confirmed.
+    lab.run(Action::HideImage).await;
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SPEAKER));
+    assert!(task().unwrap().contains("quita el destacado"));
+
+    // A button that has nothing to do with Zoom does not hide what is still pending.
+    lab.run(Action::EndSpeech).await;
+    assert!(task().unwrap().contains("quita el destacado"));
+    lab.engine.confirm_zoom_task();
+    assert_eq!(task(), None);
+    assert!(lab.engine.snapshot().log[0].text.starts_with("Confirmado a mano"));
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_reminds_about_the_spotlight_by_hand() {
+    let lab = Lab::with_zoom_by_hand();
+    lab.go_to(Mode::ImageShown).await;
+    lab.run(Action::Restore).await;
+    lab.assert_normal();
+    assert!(lab.engine.snapshot().zoom_task.unwrap().contains("destacado"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_also_lists_what_is_done_by_hand_in_zoom() {
+    let lab = Lab::with_zoom_by_hand();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    lab.run(Action::ShowImage).await;
+    let AppState::Error { remaining, .. } = lab.state() else { panic!("it should fail") };
+    assert_eq!(remaining, ["Cambiar OBS a la escena de las teles", "Destacar nuestra cámara en Zoom"]);
+    // The list already says it.
+    assert_eq!(lab.engine.snapshot().zoom_task, None);
+    lab.run(Action::ConfirmManual).await;
+    assert_eq!((lab.state(), lab.engine.snapshot().zoom_task), (AppState::ImageShown, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn assignments_wait_until_the_app_can_read_zoom() {
+    let lab = Lab::with_zoom_by_hand();
+    assert!(!lab.engine.snapshot().allowed.contains(&Action::PrepareAssignment));
+    assert!(lab.engine.prepare(&["Ana".into()]).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_asks_the_volunteer_to_look_at_zoom() {
+    let lab = Lab::with_zoom_by_hand();
+    let items = lab.engine.check_system().await;
+    assert!(items.iter().all(|item| item.status != CheckStatus::Problem));
+    let by_hand: Vec<_> =
+        items.iter().filter(|item| item.status == CheckStatus::ByHand).map(|item| item.label.as_str()).collect();
+    assert_eq!(by_hand, ["Reunión de Zoom", "Nuestra cámara en Zoom"]);
+    assert_eq!(lab.engine.snapshot().health.zoom, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn obs_can_go_away_and_come_back() {
+    let lab = Lab::new();
+    lab.engine.connect().await;
+    assert!(lab.engine.snapshot().health.obs);
+
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    lab.engine.refresh().await;
+    lab.engine.reconnect().await;
+    let snapshot = lab.engine.snapshot();
+    assert!(!snapshot.health.obs);
+    assert_eq!((snapshot.state, snapshot.log[0].level), (AppState::Idle, LogLevel::Error));
+
+    lab.system.simulate(SimulatorChange::ObsConnected { on: true });
+    lab.engine.reconnect().await;
+    assert!(lab.engine.snapshot().health.obs);
 }

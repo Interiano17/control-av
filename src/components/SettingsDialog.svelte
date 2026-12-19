@@ -77,6 +77,11 @@
 
       <fieldset>
         <legend>OBS</legend>
+        {#if scenes.length === 0}
+          <p class="muted">
+            Para elegir las escenas de una lista, abre OBS, guarda aquí los datos de conexión y vuelve a entrar.
+          </p>
+        {/if}
         <datalist id="scenes">
           {#each scenes as scene (scene)}<option value={scene}></option>{/each}
         </datalist>

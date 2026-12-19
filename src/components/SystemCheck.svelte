@@ -1,13 +1,21 @@
 <script lang="ts">
   import { errorText } from "../lib/app-state.svelte";
   import { commands, type CheckItem } from "../lib/bindings";
+  import { sourceNotes } from "../lib/texts";
   import Modal from "./Modal.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
   let items = $state.raw<CheckItem[] | null>(null);
   let problem = $state<string | null>(null);
-  const failed = $derived(items?.filter((item) => !item.ok).length ?? 0);
+  const failed = $derived(items?.filter((item) => item.status === "problem").length ?? 0);
+  const byHand = $derived(items?.some((item) => item.status === "byHand") ?? false);
+
+  const looks = {
+    ok: { mark: "✓", label: "Listo", tone: "good" },
+    problem: { mark: "✕", label: "Problema", tone: "bad" },
+    byHand: { mark: "?", label: "Revísalo tú", tone: "ask" },
+  } as const;
 
   async function check() {
     items = null;
@@ -30,14 +38,19 @@
       <p class="summary">Revisando…</p>
     {:else}
       <p class={["summary", failed > 0 ? "bad" : "good"]}>
-        {failed === 0 ? "Todo está listo." : failed === 1 ? "Hay 1 cosa por resolver." : `Hay ${failed} cosas por resolver.`}
+        {failed === 0
+          ? byHand
+            ? "Lo que la app puede revisar está listo. Falta que revises lo marcado con «?»."
+            : "Todo está listo."
+          : failed === 1 ? "Hay 1 cosa por resolver." : `Hay ${failed} cosas por resolver.`}
       </p>
       <ul>
         {#each items as item (item.label)}
-          <li class={item.ok ? "good" : "bad"}>
-            <span aria-label={item.ok ? "Listo" : "Problema"}>{item.ok ? "✓" : "✕"}</span>
+          <li class={looks[item.status].tone}>
+            <span aria-label={looks[item.status].label}>{looks[item.status].mark}</span>
             <div>
               <strong>{item.label}</strong>
+              {#if item.source === "simulated"}<span class="muted">{sourceNotes.simulated}</span>{/if}
               <p>{item.detail}</p>
             </div>
           </li>
@@ -90,6 +103,14 @@
 
   li.bad {
     background: var(--bad-bg);
+  }
+
+  li.ask {
+    background: var(--warn-bg);
+  }
+
+  li.ask > span {
+    color: var(--warn-ink);
   }
 
   li.good > span {

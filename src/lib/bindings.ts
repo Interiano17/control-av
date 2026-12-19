@@ -9,6 +9,7 @@ import { mockIPC as __TAURI_MOCK_IPC } from "@tauri-apps/api/mocks";
 export const commands = {
 	getSnapshot: (options?: InvokeOptions) => __TAURI_INVOKE<Snapshot>("get_snapshot", undefined, options),
 	runAction: (action: Action, options?: InvokeOptions) => __TAURI_INVOKE<null>("run_action", { action }, options),
+	confirmZoomTask: (options?: InvokeOptions) => __TAURI_INVOKE<void>("confirm_zoom_task", undefined, options),
 	prepareAssignment: (names: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("prepare_assignment", { names }, options),
 	chooseParticipant: (slot: number, participantId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("choose_participant", { slot, participantId }, options),
 	saveAssignment: (names: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("save_assignment", { names }, options),
@@ -83,10 +84,16 @@ export type Candidate = {
 
 export type CheckItem = {
 	label: string,
-	ok: boolean,
+	/**  A green light on something simulated says nothing about the real equipment. */
+	source: Source,
+	status: CheckStatus,
 	/**  What was found, or what to do about it. */
 	detail: string,
 };
+
+export type CheckStatus = "ok" | "problem" | 
+/**  The app cannot check it. The volunteer has to look. */
+"byHand";
 
 export type Config = {
 	displays: DisplayConfig,
@@ -123,7 +130,8 @@ export type FaultKind =
 /**  Lights in the top bar. */
 export type Health = {
 	obs: boolean,
-	zoom: boolean,
+	/**  `None` when the app does not control Zoom and cannot know. */
+	zoom?: boolean | null,
 	jw: boolean,
 	displays: boolean,
 };
@@ -208,11 +216,25 @@ export type Snapshot = {
 	log: LogEntry[],
 	warning?: string | null,
 	update?: UpdateOffer | null,
-	simulated: boolean,
+	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
+	zoomTask?: string | null,
+	sources: Sources,
 };
 
 /**  Sent after every change, with the whole state. */
 export type SnapshotChanged = Snapshot;
+
+/**  Where the answers of each part come from, so the interface never passes one off as another. */
+export type Source = "simulated" | "real" | 
+/**  The app does not control it. The volunteer does. */
+"byHand";
+
+export type Sources = {
+	obs: Source,
+	displays: Source,
+	windows: Source,
+	zoom: Source,
+};
 
 export type TimingConfig = {
 	/**  How long a step may take before it counts as failed. */
@@ -293,6 +315,7 @@ function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload:
 export type MockCommandHandlers = {
     getSnapshot: () => Snapshot | Promise<Snapshot>,
     runAction: (args: { action: Action }) => null | Promise<null>,
+    confirmZoomTask: () => void | Promise<void>,
     prepareAssignment: (args: { names: string[] }) => null | Promise<null>,
     chooseParticipant: (args: { slot: number; participantId: string }) => null | Promise<null>,
     saveAssignment: (args: { names: string[] }) => null | Promise<null>,
@@ -391,6 +414,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
         switch (cmd) {
             case "get_snapshot": calls.push({ command: "getSnapshot", args }); return mockCommandHandler(mockHandlers.getSnapshot, "get_snapshot", args);
             case "run_action": calls.push({ command: "runAction", args }); return mockCommandHandler(mockHandlers.runAction, "run_action", args);
+            case "confirm_zoom_task": calls.push({ command: "confirmZoomTask", args }); return mockCommandHandler(mockHandlers.confirmZoomTask, "confirm_zoom_task", args);
             case "prepare_assignment": calls.push({ command: "prepareAssignment", args }); return mockCommandHandler(mockHandlers.prepareAssignment, "prepare_assignment", args);
             case "choose_participant": calls.push({ command: "chooseParticipant", args }); return mockCommandHandler(mockHandlers.chooseParticipant, "choose_participant", args);
             case "save_assignment": calls.push({ command: "saveAssignment", args }); return mockCommandHandler(mockHandlers.saveAssignment, "save_assignment", args);

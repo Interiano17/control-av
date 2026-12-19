@@ -10,6 +10,7 @@
   let second = $state("");
 
   const names = $derived([first, second].map((name) => name.trim()).filter(Boolean));
+  const byHand = $derived(snapshot.sources.zoom === "byHand");
   const editing = $derived(snapshot.slots.length === 0);
 
   function use([one = "", two = ""]: string[]) {
@@ -21,6 +22,11 @@
 <section aria-labelledby="assignment-title">
   <h2 id="assignment-title">Asignación por Zoom</h2>
 
+  {#if byHand}
+    <p class="by-hand">
+      Por ahora, las asignaciones se hacen a mano en Zoom: la app todavía no puede ver quién tiene la cámara encendida.
+    </p>
+  {/if}
   {#if editing}
     <form
       onsubmit={(event) => {
@@ -93,6 +99,13 @@
     display: grid;
     gap: 4px;
     font-weight: 600;
+  }
+
+  .by-hand {
+    padding: 10px 14px;
+    border-radius: var(--radius);
+    background: var(--warn-bg);
+    color: var(--warn-ink);
   }
 
   .pair {

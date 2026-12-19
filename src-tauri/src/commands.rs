@@ -34,6 +34,11 @@ pub async fn choose_participant(engine: EngineState<'_>, slot: u32, participant_
 }
 
 #[tauri::command]
+pub fn confirm_zoom_task(engine: EngineState<'_>) {
+    engine.confirm_zoom_task();
+}
+
+#[tauri::command]
 pub fn save_assignment(engine: EngineState<'_>, names: Vec<String>) -> Result<(), String> {
     engine.save_assignment(&names)
 }

@@ -9,7 +9,7 @@ use tokio::time::{sleep, timeout, Instant};
 use super::state::Action;
 use crate::config::{Config, WindowPattern, ZoomWindow};
 use crate::names::{same_name, Candidate};
-use crate::platform::{Display, Participant, Placement, Platform, PlatformError, Result, WindowRef};
+use crate::platform::{Display, Participant, Placement, Platform, PlatformError, Result, WindowRef, ZoomController};
 
 const VERIFY_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -48,6 +48,8 @@ pub fn steps(action: Action, people: usize) -> Vec<Step> {
         Action::PrepareAssignment | Action::CancelAssignment | Action::ConfirmManual => vec![],
     }
 }
+
+const BY_HAND: &str = "La app todavía no controla Zoom. Ese paso se hace a mano.";
 
 /// Everything a step needs, frozen when the button is pressed.
 #[derive(Clone)]
@@ -88,6 +90,25 @@ impl Step {
         }
     }
 
+    /// What to do in Zoom when the app does not control it, or `None` if this step is not about Zoom.
+    pub fn zoom_task(self) -> Option<&'static str> {
+        match self {
+            Step::SpotlightOwn => Some("destaca nuestra cámara."),
+            Step::UnspotlightOwn => Some("quita el destacado de nuestra cámara."),
+            Step::SpotlightAssignee(_) => Some("destaca a quienes participan."),
+            Step::UnspotlightAssignees | Step::UnspotlightAll => {
+                Some("si alguien sigue destacado, quítale el destacado.")
+            }
+            Step::RaiseSpeaker
+            | Step::RaiseJwMedia
+            | Step::TvScene
+            | Step::WebcamScene
+            | Step::RememberZoomWindow
+            | Step::ZoomWindowToTv
+            | Step::ZoomWindowBack => None,
+        }
+    }
+
     /// Runs the step and checks its effect. The error is a message for the volunteer.
     pub async fn run(self, context: &Context) -> std::result::Result<(), String> {
         let limit = Duration::from_secs(context.config.timing.step_seconds.into());
@@ -114,7 +135,6 @@ impl Step {
     }
 
     async fn act(self, context: &Context) -> Result<()> {
-        let zoom = &context.platform.zoom;
         match self {
             Step::RaiseSpeaker => context.raise_on_tv(&context.config.windows.zoom_second, SECOND_ZOOM).await,
             Step::RaiseJwMedia => context.raise_on_tv(&context.config.windows.jw_media, JW_MEDIA).await,
@@ -122,7 +142,7 @@ impl Step {
             Step::WebcamScene => {
                 context.set_scene(&context.config.obs.webcam_scene, "escena de la cámara en OBS").await
             }
-            Step::SpotlightOwn => zoom.spotlight(&context.own().await?.id).await,
+            Step::SpotlightOwn => context.zoom()?.spotlight(&context.own().await?.id).await,
             Step::UnspotlightOwn => {
                 let own = context.own().await?;
                 context.unspotlight(|person| person.id == own.id).await
@@ -136,9 +156,9 @@ impl Step {
             Step::SpotlightAssignee(index) => {
                 let person = context.assignee(index)?;
                 if index == 0 {
-                    zoom.spotlight(&person.id).await
+                    context.zoom()?.spotlight(&person.id).await
                 } else {
-                    zoom.add_spotlight(&person.id).await
+                    context.zoom()?.add_spotlight(&person.id).await
                 }
             }
             Step::ZoomWindowToTv => {
@@ -149,7 +169,7 @@ impl Step {
             Step::UnspotlightAssignees => context.unspotlight(|person| context.is_assignee(person)).await,
             Step::ZoomWindowBack => context.zoom_window_back().await,
             Step::UnspotlightAll => {
-                if !zoom.in_meeting().await? {
+                if !context.zoom()?.in_meeting().await? {
                     return Ok(());
                 }
                 context.unspotlight(|person| context.is_assignee(person) || context.is_own(person)).await
@@ -158,7 +178,6 @@ impl Step {
     }
 
     async fn verify(self, context: &Context) -> Result<bool> {
-        let zoom = &context.platform.zoom;
         match self {
             Step::RaiseSpeaker => context.on_top_of_tv(&context.config.windows.zoom_second, SECOND_ZOOM).await,
             Step::RaiseJwMedia => context.on_top_of_tv(&context.config.windows.jw_media, JW_MEDIA).await,
@@ -169,14 +188,14 @@ impl Step {
             Step::RememberZoomWindow => Ok(context.saved().is_some()),
             Step::SpotlightAssignee(index) => {
                 // With two people, the first one must still be there after adding the second.
-                let people = zoom.participants().await?;
+                let people = context.zoom()?.participants().await?;
                 Ok(context.assignees[..=index]
                     .iter()
                     .all(|wanted| people.iter().any(|person| person.id == wanted.id && person.spotlighted)))
             }
             Step::ZoomWindowToTv => context.on_top_of_tv(context.assignment_pattern(), ZOOM_WINDOW).await,
             Step::UnspotlightAssignees => {
-                let people = zoom.participants().await?;
+                let people = context.zoom()?.participants().await?;
                 Ok(!people.iter().any(|person| person.spotlighted && context.is_assignee(person)))
             }
             Step::ZoomWindowBack => {
@@ -185,10 +204,10 @@ impl Step {
                 Ok(context.platform.windows.placement(&window).await? == saved)
             }
             Step::UnspotlightAll => {
-                if !zoom.in_meeting().await? {
+                if !context.zoom()?.in_meeting().await? {
                     return Ok(true);
                 }
-                let people = zoom.participants().await?;
+                let people = context.zoom()?.participants().await?;
                 Ok(!people
                     .iter()
                     .any(|person| person.spotlighted && (context.is_assignee(person) || context.is_own(person))))
@@ -202,6 +221,10 @@ const ZOOM_WINDOW: &str = "ventana de Zoom";
 const JW_MEDIA: &str = "ventana multimedia de JW Library";
 
 impl Context {
+    fn zoom(&self) -> Result<&Arc<dyn ZoomController>> {
+        zoom_of(&self.platform)
+    }
+
     fn saved(&self) -> std::sync::MutexGuard<'_, Option<Placement>> {
         self.zoom_placement.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -288,13 +311,18 @@ impl Context {
 
     /// Removes the spotlights that are still on. Ones already removed by hand are fine.
     async fn unspotlight(&self, belongs: impl Fn(&Participant) -> bool) -> Result<()> {
-        for person in self.platform.zoom.participants().await? {
+        let zoom = self.zoom()?;
+        for person in zoom.participants().await? {
             if person.spotlighted && belongs(&person) {
-                self.platform.zoom.remove_spotlight(&person.id).await?;
+                zoom.remove_spotlight(&person.id).await?;
             }
         }
         Ok(())
     }
+}
+
+fn zoom_of(platform: &Platform) -> Result<&Arc<dyn ZoomController>> {
+    platform.zoom.as_ref().ok_or_else(|| other(BY_HAND))
 }
 
 /// This laptop in the participants list.
@@ -303,7 +331,7 @@ pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Par
     if name.is_empty() {
         return Err(not_configured("nombre de esta laptop en Zoom"));
     }
-    let mut found = platform.zoom.participants().await?.into_iter().filter(|person| same_name(&person.name, name));
+    let mut found = zoom_of(platform)?.participants().await?.into_iter().filter(|person| same_name(&person.name, name));
     match (found.next(), found.next()) {
         (Some(own), None) => Ok(own),
         (Some(_), Some(_)) => Err(other(format!("Hay más de un participante llamado \"{name}\" en Zoom."))),

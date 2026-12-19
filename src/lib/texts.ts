@@ -1,4 +1,4 @@
-import type { AppState, Mode } from "./bindings";
+import type { AppState, Mode, Source, Sources } from "./bindings";
 
 interface ModeText {
   title: string;
@@ -12,6 +12,22 @@ export const modeTexts: Record<Mode, ModeText> = {
   assignmentPreparing: { title: "Preparando asignación", onTv: "JW Library" },
   assignmentLive: { title: "Asignación en curso", onTv: "Participantes por Zoom" },
 };
+
+export const sourceNotes: Record<Source, string | null> = { real: null, simulated: "simulado", byHand: "a mano" };
+
+/** What the volunteer must know about this build before pressing anything. */
+export function banner({ obs, windows }: Sources): { kind: "simulated" | "mixed" | "trial"; text: string } {
+  if (windows === "real") {
+    return { kind: "trial", text: "VERSIÓN DE PRUEBA: controla OBS y las ventanas de verdad. Zoom se hace a mano." };
+  }
+  if (obs === "real") {
+    return {
+      kind: "mixed",
+      text: "MODO MIXTO: OBS es real. Las ventanas y las teles son simuladas. Zoom se hace a mano.",
+    };
+  }
+  return { kind: "simulated", text: "MODO SIMULADO: no controla OBS, Zoom ni las teles de verdad" };
+}
 
 export const stateTitle = (state: AppState): string =>
   state.kind === "error" ? "Hay un paso sin terminar" : modeTexts[state.kind].title;

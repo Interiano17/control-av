@@ -13,7 +13,8 @@ const base: Snapshot = {
   log: [],
   warning: null,
   update: null,
-  simulated: true,
+  zoomTask: null,
+  sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
 };
 
 async function open(snapshot: Partial<Snapshot> = {}, handlers: Partial<MockCommandHandlers> = {}) {
@@ -163,12 +164,63 @@ test("the system check lists problems", async () => {
     {},
     {
       checkSystem: () => [
-        { label: "OBS", ok: true, detail: "Conectado" },
-        { label: "Pantallas", ok: false, detail: "Hay 3 y deberían ser 4." },
+        { label: "OBS", source: "real", status: "ok", detail: "Conectado" },
+        { label: "Pantallas", source: "simulated", status: "problem", detail: "Hay 3 y deberían ser 4." },
       ],
     },
   );
   await fireEvent.click(button("Revisar sistema"));
   expect(await screen.findByText("Hay 1 cosa por resolver.")).toBeInTheDocument();
   expect(screen.getByText("Hay 3 y deberían ser 4.")).toBeInTheDocument();
+});
+
+const realObs: Partial<Snapshot> = {
+  sources: { obs: "real", displays: "simulated", windows: "simulated", zoom: "byHand" },
+  health: { obs: true, zoom: null, jw: true, displays: true },
+};
+
+test("real and simulated parts are told apart", async () => {
+  await open(realObs);
+  expect(screen.getByText(/MODO MIXTO: OBS es real/)).toBeInTheDocument();
+  expect(screen.queryByText(/MODO SIMULADO/)).not.toBeInTheDocument();
+  const lights = within(screen.getByRole("list", { name: "Conexiones" })).getAllByRole("listitem");
+  expect(lights[0]).not.toHaveTextContent(/simulado|a mano/);
+  expect(lights[1]).toHaveTextContent("a mano");
+  expect(lights[1]).not.toHaveTextContent(/listo|problema/);
+  expect(lights[2]).toHaveTextContent("simulado");
+});
+
+test("the trial app warns that it controls the real windows", async () => {
+  await open({ sources: { obs: "real", displays: "real", windows: "real", zoom: "byHand" } });
+  expect(screen.getByText(/VERSIÓN DE PRUEBA: controla OBS y las ventanas de verdad/)).toBeInTheDocument();
+});
+
+test("what is left in Zoom is shown until confirmed, without blocking", async () => {
+  const calls = await open(
+    { ...realObs, state: { kind: "imageShown" }, allowed: ["hideImage", "restore"], zoomTask: "destaca nuestra cámara." },
+    { confirmZoomTask: () => undefined },
+  );
+  expect(screen.getByText(/destaca nuestra cámara/)).toBeInTheDocument();
+  expect(button("Quitar imagen")).toBeEnabled();
+  await fireEvent.click(button("Listo, ya lo hice"));
+  expect(calls.calls).toEqual([{ command: "confirmZoomTask", args: {} }]);
+});
+
+test("assignments explain why they are not available", async () => {
+  await open({ ...realObs, allowed: ["putSpeaker", "restore"] });
+  expect(screen.getByText(/las asignaciones se hacen a mano en Zoom/)).toBeInTheDocument();
+});
+
+test("the system check never marks as ready what it cannot see", async () => {
+  await open(realObs, {
+    checkSystem: () => [
+      { label: "OBS", source: "real", status: "ok", detail: "Conectado" },
+      { label: "Reunión de Zoom", source: "byHand", status: "byHand", detail: "Mira en Zoom." },
+      { label: "Ventana de prueba", source: "simulated", status: "ok", detail: "En las teles" },
+    ],
+  });
+  await fireEvent.click(button("Revisar sistema"));
+  expect(await screen.findByLabelText("Revísalo tú")).toBeInTheDocument();
+  expect(screen.getByText("Ventana de prueba").closest("li")).toHaveTextContent("simulado");
+  expect(screen.queryByText("Todo está listo.")).not.toBeInTheDocument();
 });

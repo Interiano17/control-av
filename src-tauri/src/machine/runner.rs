@@ -14,7 +14,7 @@ use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile};
 use crate::names::{resolve, Candidate, Slot};
-use crate::platform::{Placement, Platform};
+use crate::platform::{Placement, Platform, Sources};
 
 mod updates;
 
@@ -61,7 +61,9 @@ pub struct Snapshot {
     pub log: Vec<LogEntry>,
     pub warning: Option<String>,
     pub update: Option<UpdateOffer>,
-    pub simulated: bool,
+    /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
+    pub zoom_task: Option<String>,
+    pub sources: Sources,
 }
 
 struct Inner {
@@ -79,11 +81,12 @@ struct Inner {
     config: Config,
     warning: Option<String>,
     update: Option<PendingUpdate>,
+    zoom_by_hand: bool,
+    zoom_task: Option<String>,
 }
 
 pub struct Engine {
     platform: Platform,
-    simulated: bool,
     ignore_meeting: bool,
     config_file: ConfigFile,
     assignments: AssignmentsFile,
@@ -103,6 +106,8 @@ impl Inner {
         !self.busy()
             && self.state.next(action).is_some()
             && (action != Action::StartAssignment || self.assignees().is_some())
+            // An assignment depends on reading the cameras, so it cannot be done halfway.
+            && (action != Action::PrepareAssignment || !self.zoom_by_hand)
     }
 
     /// Everybody in the assignment, only when all the cameras are on.
@@ -130,16 +135,15 @@ impl Engine {
         platform: Platform,
         dir: &Path,
         defaults: Config,
-        simulated: bool,
         notify: impl Fn(Snapshot) + Send + Sync + 'static,
     ) -> Self {
         let config_file = ConfigFile::new(dir, defaults);
         let assignments = AssignmentsFile::new(dir);
         let (config, warning) = config_file.load();
         let saved_assignments = assignments.list(&this_week());
+        let zoom_by_hand = platform.zoom.is_none();
         Self {
             platform,
-            simulated,
             ignore_meeting: false,
             config_file,
             assignments,
@@ -158,6 +162,8 @@ impl Engine {
                 config,
                 warning,
                 update: None,
+                zoom_by_hand,
+                zoom_task: None,
             }),
             emitting: Mutex::new(()),
             notify: Box::new(notify),
@@ -184,7 +190,8 @@ impl Engine {
             log: inner.log.iter().cloned().collect(),
             warning: inner.warning.clone(),
             update: inner.update_offer(),
-            simulated: self.simulated,
+            zoom_task: inner.zoom_task.clone(),
+            sources: self.platform.sources,
         }
     }
 
@@ -216,7 +223,7 @@ impl Engine {
 
     async fn run_with(&self, action: Action, start: impl FnOnce(&mut Inner)) -> Result<(), String> {
         // Checking and reserving happen under the same lock, so a double click runs only once.
-        let (target, context, plan, labels) = {
+        let (target, context, plan, labels, by_hand) = {
             let mut inner = self.inner();
             let target = match inner.state.next(action) {
                 Some(target) if inner.can(action) => target,
@@ -232,13 +239,19 @@ impl Engine {
                 assignees: inner.live.clone(),
                 zoom_placement: self.zoom_placement.clone(),
             };
-            let plan = steps(action, inner.live.len());
+            // What the volunteer does in Zoom goes last, once the TVs and OBS are in place.
+            let (by_hand, plan): (Vec<Step>, Vec<Step>) = steps(action, inner.live.len())
+                .into_iter()
+                .partition(|step| inner.zoom_by_hand && step.zoom_task().is_some());
             let labels: Vec<String> = plan.iter().map(|step| step.label(&context)).collect();
+            if !by_hand.is_empty() {
+                inner.zoom_task = None;
+            }
             inner.add_log(LogLevel::Info, action.label());
             if let Some(label) = labels.first() {
                 inner.running = Some(RunningStep { label: label.clone(), number: 1, total: plan.len() as u32 });
             }
-            (target, context, plan, labels)
+            (target, context, plan, labels, by_hand)
         };
 
         for (index, step) in plan.into_iter().enumerate() {
@@ -251,7 +264,9 @@ impl Engine {
             match run_guarded(step, &context).await {
                 Ok(()) => self.inner().add_log(LogLevel::Ok, &labels[index]),
                 Err(message) => {
-                    self.fail(target, &labels[index..], message);
+                    let mut remaining = labels[index..].to_vec();
+                    remaining.extend(by_hand.iter().map(|step| step.label(&context)));
+                    self.fail(target, remaining, message);
                     return Ok(());
                 }
             }
@@ -261,6 +276,9 @@ impl Engine {
             let mut inner = self.inner();
             inner.running = None;
             inner.state = target.into();
+            if let Some(task) = by_hand.iter().find_map(|step| step.zoom_task()) {
+                inner.zoom_task = Some(task.into());
+            }
             if target == Mode::Idle {
                 inner.names.clear();
                 inner.chosen.clear();
@@ -273,13 +291,24 @@ impl Engine {
         Ok(())
     }
 
-    fn fail(&self, target: Mode, remaining: &[String], message: String) {
+    fn fail(&self, target: Mode, remaining: Vec<String>, message: String) {
         let mut inner = self.inner();
         let step = remaining.first().cloned().unwrap_or_default();
         inner.running = None;
         inner.add_log(LogLevel::Error, format!("Falló: {step}. {message}"));
-        inner.state = AppState::Error { step, message, remaining: remaining.to_vec(), target };
+        inner.state = AppState::Error { step, message, remaining, target };
         drop(inner);
+        self.emit();
+    }
+
+    /// "Listo, ya lo hice". The app cannot check it, and the log says so.
+    pub fn confirm_zoom_task(&self) {
+        {
+            let mut inner = self.inner();
+            if let Some(task) = inner.zoom_task.take() {
+                inner.add_log(LogLevel::Info, format!("Confirmado a mano en Zoom: {task}"));
+            }
+        }
         self.emit();
     }
 
@@ -303,14 +332,19 @@ impl Engine {
         };
         let health = checks::health(&self.platform, &config).await;
         // If Zoom cannot be read nobody counts as ready, so the assignment cannot start.
-        let participants = match preparing {
-            true => within(READ_LIMIT, self.platform.zoom.participants()).await.unwrap_or_default(),
-            false => vec![],
+        let participants = match &self.platform.zoom {
+            Some(zoom) if preparing => within(READ_LIMIT, zoom.participants()).await.unwrap_or_default(),
+            _ => vec![],
         };
 
         let changed = {
             let mut inner = self.inner();
             let mut changed = inner.health != health;
+            match (inner.health.obs, health.obs) {
+                (false, true) => inner.add_log(LogLevel::Info, "OBS conectado"),
+                (true, false) => inner.add_log(LogLevel::Error, "Se perdió la conexión con OBS"),
+                _ => {}
+            }
             inner.health = health;
             // The state may have moved on while reading.
             let still_preparing = inner.state == AppState::AssignmentPreparing && inner.running.is_none();
@@ -327,7 +361,22 @@ impl Engine {
         self.refresh_update().await;
     }
 
-    /// Tries to connect once, when the app opens.
+    /// Called on a timer, so OBS can be opened after the app or closed and opened again. Never
+    /// during a sequence: a step must fail, not wait for OBS to come back.
+    pub async fn reconnect(&self) {
+        let config = {
+            let inner = self.inner();
+            if inner.busy() || inner.health.obs {
+                return;
+            }
+            inner.config.clone()
+        };
+        if within(READ_LIMIT, self.platform.obs.reconnect(&config.obs)).await.is_ok() {
+            self.refresh().await;
+        }
+    }
+
+    /// Connects when the app opens or the settings change.
     pub async fn connect(&self) {
         let config = self.config();
         let _ = within(READ_LIMIT, self.platform.obs.connect(&config.obs)).await;

@@ -79,6 +79,41 @@ GitHub repite las pruebas, compila en Windows, firma y prepara el release como b
 
 Si falla por un problema pasajero, usa **Re-run failed jobs**. Si hay que corregir algo en el código, borra el borrador si quedó uno y publica con un número de versión nuevo.
 
+## Versión de pruebas
+
+La app publicada funciona en modo simulado. El control del equipo real está detrás de la opción de compilación `real-equipment`, que solo se activa en otra app: **Control AV Pruebas**. La publicación se detiene si esa opción aparece en la versión normal.
+
+| | Control AV | Control AV Pruebas |
+|---|---|---|
+| Cómo se genera | Con un tag `v*` | A mano, en **Actions** |
+| Controla equipo real | No | Sí, lo que ya está programado |
+| Se actualiza sola | Pregunta al abrirse | No. Hay que instalar otra encima |
+| Configuración | Carpeta `com.controlav.app` | Carpeta `com.controlav.app.trial` |
+
+Se pueden tener las dos instaladas a la vez.
+
+Para generarla:
+
+1. Sube los cambios a `main`.
+2. En GitHub: **Actions → Trial app → Run workflow**.
+3. Al terminar, abre esa ejecución y descarga `control-av-pruebas` en **Artifacts**. Dura 7 días. El repositorio es público, así que cualquier persona con cuenta de GitHub también puede descargarla.
+
+No la uses en una reunión hasta haberla probado en una reunión de prueba.
+
+En desarrollo, lo mismo se abre así:
+
+```sh
+npm run tauri dev -- --features real-equipment
+```
+
+En Linux, OBS es real y las ventanas siguen simuladas. Necesita OBS 30.2 o posterior, con el servidor WebSocket activado en **Herramientas → Ajustes del servidor WebSocket**.
+
+Para revisar la conexión con un OBS abierto (cambia de escena y la regresa):
+
+```sh
+CONTROL_AV_OBS_PASSWORD=... cargo test --manifest-path src-tauri/Cargo.toml --features real-equipment real_obs -- --ignored
+```
+
 ## Instalar por primera vez
 
 1. En la laptop, abre la página de **Releases** y descarga el archivo que termina en `-setup.exe`.

@@ -1,21 +1,20 @@
 <script lang="ts">
   import type { Snapshot } from "../lib/bindings";
-  import { modeTexts, stateTitle } from "../lib/texts";
+  import { banner, modeTexts, sourceNotes, stateTitle } from "../lib/texts";
 
   let { snapshot }: { snapshot: Snapshot } = $props();
 
+  const build = $derived(banner(snapshot.sources));
   const lights = $derived([
-    { name: "OBS", ok: snapshot.health.obs },
-    { name: "Zoom", ok: snapshot.health.zoom },
-    { name: "JW Library", ok: snapshot.health.jw },
-    { name: "Pantallas", ok: snapshot.health.displays },
+    { name: "OBS", ok: snapshot.health.obs, source: snapshot.sources.obs },
+    { name: "Zoom", ok: snapshot.health.zoom, source: snapshot.sources.zoom },
+    { name: "JW Library", ok: snapshot.health.jw, source: snapshot.sources.windows },
+    { name: "Pantallas", ok: snapshot.health.displays, source: snapshot.sources.displays },
   ]);
 </script>
 
 <header>
-  {#if snapshot.simulated}
-    <p class="simulated">MODO SIMULADO: no controla OBS, Zoom ni las teles de verdad</p>
-  {/if}
+  <p class={["build", build.kind]}>{build.text}</p>
   <div class={["bar", snapshot.state.kind, { working: snapshot.running }]}>
     <div class="state" aria-live="polite">
       {#if snapshot.running}
@@ -32,10 +31,11 @@
     </div>
     <ul aria-label="Conexiones">
       {#each lights as light (light.name)}
-        <li class={{ ok: light.ok }}>
-          <span class="mark" aria-hidden="true">{light.ok ? "✓" : "✕"}</span>
+        <li class={{ ok: light.ok, unknown: light.ok === null }}>
+          <span class="mark" aria-hidden="true">{light.ok === null ? "–" : light.ok ? "✓" : "✕"}</span>
           {light.name}
-          <span class="reader">{light.ok ? "listo" : "con problema"}</span>
+          {#if sourceNotes[light.source]}<span class="source">{sourceNotes[light.source]}</span>{/if}
+          {#if light.ok !== null}<span class="reader">{light.ok ? "listo" : "con problema"}</span>{/if}
         </li>
       {/each}
     </ul>
@@ -43,12 +43,22 @@
 </header>
 
 <style>
-  .simulated {
+  .build {
     padding: 4px 20px;
     background: var(--warn-bg);
     color: var(--warn-ink);
     font-weight: 600;
     text-align: center;
+  }
+
+  .build.mixed {
+    background: #cfe3f8;
+    color: #0a3c70;
+  }
+
+  .build.trial {
+    background: #8f2c00;
+    color: #fff;
   }
 
   .bar {
@@ -100,6 +110,15 @@
 
   li.ok {
     color: #157a3e;
+  }
+
+  li.unknown {
+    color: #52606d;
+  }
+
+  .source {
+    font-size: 0.85rem;
+    font-weight: 400;
   }
 
   .mark {

@@ -27,6 +27,7 @@ class AppStore {
   saveNames = (names: string[]) => this.attempt(() => commands.saveAssignment(names));
   removeNames = (names: string[]) => this.attempt(() => commands.removeAssignment(names));
 
+  confirmZoomTask = () => this.attempt(() => commands.confirmZoomTask());
   installUpdate = () => this.attempt(() => commands.installUpdate());
   dismissUpdate = () => this.attempt(() => commands.dismissUpdate());
 

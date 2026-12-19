@@ -31,6 +31,8 @@ npm install
 npm run tauri dev
 ```
 
+Para trabajar con un OBS real, consulta [la versión de pruebas](docs/releasing.md#versión-de-pruebas).
+
 En desarrollo aparece un panel de simulador para apagar cámaras, desconectar OBS o provocar fallos.
 
 | Comando | Para qué sirve |
