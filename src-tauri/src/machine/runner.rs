@@ -16,6 +16,10 @@ use crate::config::{Config, ConfigFile};
 use crate::names::{resolve, Candidate, Slot};
 use crate::platform::{Placement, Platform};
 
+mod updates;
+
+use updates::{PendingUpdate, UpdateOffer, UpdateStage};
+
 const LOG_LIMIT: usize = 100;
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
@@ -56,6 +60,7 @@ pub struct Snapshot {
     /// Newest first.
     pub log: Vec<LogEntry>,
     pub warning: Option<String>,
+    pub update: Option<UpdateOffer>,
     pub simulated: bool,
 }
 
@@ -73,11 +78,13 @@ struct Inner {
     next_log_id: u32,
     config: Config,
     warning: Option<String>,
+    update: Option<PendingUpdate>,
 }
 
 pub struct Engine {
     platform: Platform,
     simulated: bool,
+    ignore_meeting: bool,
     config_file: ConfigFile,
     assignments: AssignmentsFile,
     zoom_placement: Arc<Mutex<Option<Placement>>>,
@@ -87,8 +94,13 @@ pub struct Engine {
 }
 
 impl Inner {
+    /// A sequence is running, or the app is about to close to update itself.
+    fn busy(&self) -> bool {
+        self.running.is_some() || self.update.as_ref().is_some_and(|update| update.stage == UpdateStage::Installing)
+    }
+
     fn can(&self, action: Action) -> bool {
-        self.running.is_none()
+        !self.busy()
             && self.state.next(action).is_some()
             && (action != Action::StartAssignment || self.assignees().is_some())
     }
@@ -128,6 +140,7 @@ impl Engine {
         Self {
             platform,
             simulated,
+            ignore_meeting: false,
             config_file,
             assignments,
             zoom_placement: Arc::default(),
@@ -144,6 +157,7 @@ impl Engine {
                 next_log_id: 0,
                 config,
                 warning,
+                update: None,
             }),
             emitting: Mutex::new(()),
             notify: Box::new(notify),
@@ -169,6 +183,7 @@ impl Engine {
             health: inner.health,
             log: inner.log.iter().cloned().collect(),
             warning: inner.warning.clone(),
+            update: inner.update_offer(),
             simulated: self.simulated,
         }
     }
@@ -309,6 +324,7 @@ impl Engine {
         if changed {
             self.emit();
         }
+        self.refresh_update().await;
     }
 
     /// Tries to connect once, when the app opens.
@@ -331,7 +347,7 @@ impl Engine {
     pub async fn save_config(&self, config: Config) -> Result<(), String> {
         {
             let mut inner = self.inner();
-            if inner.running.is_some() {
+            if inner.busy() {
                 return Err("Espera a que termine la acción en curso.".into());
             }
             self.config_file.save(&config)?;

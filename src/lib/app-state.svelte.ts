@@ -27,6 +27,9 @@ class AppStore {
   saveNames = (names: string[]) => this.attempt(() => commands.saveAssignment(names));
   removeNames = (names: string[]) => this.attempt(() => commands.removeAssignment(names));
 
+  installUpdate = () => this.attempt(() => commands.installUpdate());
+  dismissUpdate = () => this.attempt(() => commands.dismissUpdate());
+
   async simulate(change: SimulatorChange) {
     await this.attempt(() => commands.changeSimulator(change));
     await this.loadSimulator();

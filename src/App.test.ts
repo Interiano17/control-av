@@ -12,6 +12,7 @@ const base: Snapshot = {
   health: { obs: true, zoom: true, jw: true, displays: false },
   log: [],
   warning: null,
+  update: null,
   simulated: true,
 };
 
@@ -125,6 +126,30 @@ test("shows each camera and asks who is who", async () => {
   expect(button("Iniciar asignación")).toBeDisabled();
   await fireEvent.click(button("Ana Ruiz"));
   expect(calls.calls[0]).toEqual({ command: "chooseParticipant", args: { slot: 1, participantId: "a2" } });
+});
+
+test("an update waits for the volunteer to decide", async () => {
+  const calls = await open(
+    { update: { version: "1.2.0", stage: "available", blocked: null } },
+    { installUpdate: () => null, dismissUpdate: () => undefined },
+  );
+  expect(screen.getByText(/versión nueva de la app: 1\.2\.0/)).toBeInTheDocument();
+  expect(calls.calls).toEqual([]);
+  await fireEvent.click(button("Instalar"));
+  await fireEvent.click(button("Ahora no"));
+  expect(calls.calls.map((call) => call.command)).toEqual(["installUpdate", "dismissUpdate"]);
+});
+
+test("a blocked update says why", async () => {
+  await open({ update: { version: "1.2.0", stage: "available", blocked: "Hay una reunión." } });
+  expect(button("Instalar")).toBeDisabled();
+  expect(screen.getByText("Hay una reunión.")).toBeInTheDocument();
+});
+
+test("an update in progress cannot be pressed again", async () => {
+  await open({ update: { version: "1.2.0", stage: "downloading", blocked: null } });
+  expect(screen.getByText(/Descargando/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Instalar" })).not.toBeInTheDocument();
 });
 
 test("the simulator panel only appears when Rust offers it", async () => {

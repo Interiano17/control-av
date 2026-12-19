@@ -1,0 +1,104 @@
+# Publicar versiones de Control AV
+
+La app busca actualizaciones en los releases de este repositorio. Cada instalador va firmado con una **llave privada**, y la app lo comprueba con la **llave pública** que lleva dentro. Si la firma no corresponde, no instala nada.
+
+## Preparar la firma (una sola vez)
+
+### 1. Generar la llave
+
+En tu computadora, dentro del proyecto:
+
+```sh
+npm run tauri -- signer generate -w ~/.tauri/control-av.key
+```
+
+Te pide una contraseña. Usa una larga y guárdala en tu gestor de contraseñas. Se crean dos archivos:
+
+| Archivo | Qué es | Dónde va |
+|---|---|---|
+| `~/.tauri/control-av.key` | Llave **privada** | Solo en los Secrets de GitHub y en tu respaldo |
+| `~/.tauri/control-av.key.pub` | Llave **pública** | En `src-tauri/tauri.conf.json` |
+
+No pegues la llave privada ni su contraseña en un chat, un correo o un archivo del repositorio.
+
+### 2. Poner la llave pública en la app
+
+Copia todo el contenido de `control-av.key.pub` (es una sola línea) en `src-tauri/tauri.conf.json`:
+
+```json
+"updater": {
+  "pubkey": "AQUÍ",
+```
+
+Este cambio sí se sube al repositorio.
+
+### 3. Guardar los Secrets en GitHub
+
+En el repositorio: **Settings → Secrets and variables → Actions → New repository secret**. Crea estos dos:
+
+| Nombre | Valor |
+|---|---|
+| `TAURI_SIGNING_PRIVATE_KEY` | Todo el contenido de `control-av.key` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | La contraseña de la llave |
+
+GitHub no vuelve a mostrar un Secret después de guardarlo, así que **no sirve como respaldo**.
+
+### 4. Hacer el respaldo
+
+Guarda `control-av.key`, `control-av.key.pub` y la contraseña en dos lugares fuera de esta computadora. Por ejemplo, en un gestor de contraseñas y en una memoria USB guardada en un lugar seguro. No dejes la contraseña en la misma memoria que la llave.
+
+Para comprobar el respaldo, compara la copia con el original. Si son iguales, el comando no muestra nada:
+
+```sh
+cmp ~/.tauri/control-av.key /ruta/del/respaldo/control-av.key
+```
+
+### Si algo sale mal
+
+- **Se pierde la llave o la contraseña:** las apps ya instaladas no aceptarán más actualizaciones. Hay que generar otra llave, cambiar la pública, publicar una versión e instalarla a mano en la laptop. La configuración se conserva.
+- **Alguien más obtiene la llave privada:** haz lo mismo cuanto antes y reemplaza los dos Secrets.
+
+## Publicar una versión
+
+1. Cambia `version` en `src-tauri/Cargo.toml`. Es el único lugar donde se escribe. Debe ser mayor que la anterior: `0.1.0` → `0.1.1`.
+2. Actualiza `Cargo.lock` y corre las pruebas:
+
+   ```sh
+   npm run test:rust
+   ```
+
+3. Haz commit de los dos archivos y súbelos a `main`. Espera a que las pruebas pasen en la pestaña **Actions**.
+4. Crea el tag con la misma versión y súbelo:
+
+   ```sh
+   git tag v0.1.1
+   git push origin v0.1.1
+   ```
+
+GitHub repite las pruebas, compila en Windows, firma y prepara el release como borrador. Solo lo publica si `latest.json` está completo y la firma corresponde a la llave pública.
+
+Si falla por un problema pasajero, usa **Re-run failed jobs**. Si hay que corregir algo en el código, borra el borrador si quedó uno y publica con un número de versión nuevo.
+
+## Instalar por primera vez
+
+1. En la laptop, abre la página de **Releases** y descarga el archivo que termina en `-setup.exe`.
+2. Windows mostrará una advertencia de SmartScreen, porque la app no tiene un certificado de firma de código. Es lo esperado: **Más información → Ejecutar de todas formas**.
+
+## Comprobar que las actualizaciones funcionan
+
+Hazlo una vez, fuera de una reunión:
+
+1. Publica una versión e instálala en la laptop.
+2. Publica otra con un número mayor.
+3. Cierra y abre la app. Debe aparecer el aviso de la versión nueva.
+4. Pulsa **Instalar**. La app se cierra, se actualiza y se vuelve a abrir.
+5. Cierra y abre otra vez: el registro de acciones debe decir que la app está al día, con la versión nueva.
+6. Desconecta internet y abre la app: debe funcionar igual y anotar en el registro que no pudo buscar actualizaciones.
+
+## Compilar sin la llave
+
+`npm run tauri build` termina con error si no encuentra la llave privada. Para una compilación de prueba en tu computadora:
+
+```sh
+npm run tauri build -- --no-sign
+```

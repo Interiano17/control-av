@@ -17,6 +17,8 @@ export const commands = {
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
+	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
+	dismissUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_update", undefined, options),
 	/** `None` outside development builds, which hides the simulator panel. */
 	getSimulator: (options?: InvokeOptions) => __TAURI_INVOKE<SimulatorState | null>("get_simulator", undefined, options),
 	changeSimulator: (change: SimulatorChange, options?: InvokeOptions) => __TAURI_INVOKE<null>("change_simulator", { change }, options),
@@ -205,6 +207,7 @@ export type Snapshot = {
 	/**  Newest first. */
 	log: LogEntry[],
 	warning?: string | null,
+	update?: UpdateOffer | null,
 	simulated: boolean,
 };
 
@@ -217,6 +220,19 @@ export type TimingConfig = {
 	/**  How long to wait for a finished step to show its effect. */
 	verifySeconds: number,
 };
+
+export type UpdateOffer = {
+	version: string,
+	stage: UpdateStage,
+	/**  Why it cannot be installed now. */
+	blocked?: string | null,
+};
+
+export type UpdateStage = "available" | 
+/**  The app can still be used normally. */
+"downloading" | 
+/**  The app is about to close, so every button is off. */
+"installing";
 
 /**  A window matches when it contains every non-empty field. */
 export type WindowPattern = {
@@ -285,6 +301,8 @@ export type MockCommandHandlers = {
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
     listScenes: () => string[] | Promise<string[]>,
+    installUpdate: () => null | Promise<null>,
+    dismissUpdate: () => void | Promise<void>,
     getSimulator: () => SimulatorState | null | Promise<SimulatorState | null>,
     changeSimulator: (args: { change: SimulatorChange }) => null | Promise<null>,
 };
@@ -381,6 +399,8 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "get_config": calls.push({ command: "getConfig", args }); return mockCommandHandler(mockHandlers.getConfig, "get_config", args);
             case "save_config": calls.push({ command: "saveConfig", args }); return mockCommandHandler(mockHandlers.saveConfig, "save_config", args);
             case "list_scenes": calls.push({ command: "listScenes", args }); return mockCommandHandler(mockHandlers.listScenes, "list_scenes", args);
+            case "install_update": calls.push({ command: "installUpdate", args }); return mockCommandHandler(mockHandlers.installUpdate, "install_update", args);
+            case "dismiss_update": calls.push({ command: "dismissUpdate", args }); return mockCommandHandler(mockHandlers.dismissUpdate, "dismiss_update", args);
             case "get_simulator": calls.push({ command: "getSimulator", args }); return mockCommandHandler(mockHandlers.getSimulator, "get_simulator", args);
             case "change_simulator": calls.push({ command: "changeSimulator", args }); return mockCommandHandler(mockHandlers.changeSimulator, "change_simulator", args);
             default:

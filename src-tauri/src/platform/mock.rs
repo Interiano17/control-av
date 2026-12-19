@@ -147,7 +147,13 @@ impl MockSystem {
     }
 
     pub fn platform(self: &Arc<Self>) -> Platform {
-        Platform { obs: self.clone(), displays: self.clone(), windows: self.clone(), zoom: self.clone() }
+        Platform {
+            obs: self.clone(),
+            displays: self.clone(),
+            windows: self.clone(),
+            zoom: self.clone(),
+            updater: self.clone(),
+        }
     }
 
     fn world(&self) -> MutexGuard<'_, World> {
@@ -390,6 +396,23 @@ impl WindowManager for MockSystem {
             Ok(())
         })
         .await
+    }
+}
+
+/// There is always an update. "Installing" it changes nothing.
+#[async_trait]
+impl Updater for MockSystem {
+    async fn check(&self) -> Result<Option<String>> {
+        self.change("check_update", vec![], |_| Ok(())).await?;
+        Ok(Some("99.0.0".into()))
+    }
+
+    async fn download(&self) -> Result<()> {
+        self.change("download_update", vec![], |_| Ok(())).await
+    }
+
+    async fn install(&self) -> Result<()> {
+        self.change("install_update", vec![], |_| Ok(())).await
     }
 }
 

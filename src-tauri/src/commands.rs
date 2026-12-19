@@ -63,6 +63,16 @@ pub async fn list_scenes(engine: EngineState<'_>) -> Result<Vec<String>, String>
     Ok(engine.scenes().await)
 }
 
+#[tauri::command]
+pub async fn install_update(engine: EngineState<'_>) -> Result<(), String> {
+    engine.install_update().await
+}
+
+#[tauri::command]
+pub fn dismiss_update(engine: EngineState<'_>) {
+    engine.dismiss_update();
+}
+
 /// `None` outside development builds, which hides the simulator panel.
 #[tauri::command]
 pub fn get_simulator(simulator: Simulator<'_>) -> Option<SimulatorState> {

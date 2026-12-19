@@ -7,6 +7,7 @@ mod machine;
 mod names;
 mod platform;
 mod storage;
+mod updater;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +19,7 @@ use config::Config;
 use events::SnapshotChanged;
 use machine::runner::Engine;
 use platform::mock::MockSystem;
+use updater::GithubUpdater;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const SIMULATED_DELAY: Duration = Duration::from_millis(450);
@@ -35,6 +37,8 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::get_config,
             commands::save_config,
             commands::list_scenes,
+            commands::install_update,
+            commands::dismiss_update,
             commands::get_simulator,
             commands::change_simulator,
         ])
@@ -47,6 +51,7 @@ fn ipc() -> Builder<tauri::Wry> {
 pub fn run() {
     let ipc = ipc();
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app)?;
@@ -55,13 +60,25 @@ pub fn run() {
             let dir = app.path().app_data_dir()?.join("simulated");
             let simulator = MockSystem::new(SIMULATED_DELAY);
             let handle = app.handle().clone();
-            let engine =
-                Arc::new(Engine::new(simulator.platform(), &dir, Config::simulated(), true, move |snapshot| {
-                    let _ = SnapshotChanged(snapshot).emit(&handle);
-                }));
+            // Published builds update for real. In development everything is simulated.
+            let published = !cfg!(debug_assertions);
+            let mut platform = simulator.platform();
+            if published {
+                platform.updater = Arc::new(GithubUpdater::new(handle.clone()));
+            }
+            let mut engine = Engine::new(platform, &dir, Config::simulated(), true, move |snapshot| {
+                let _ = SnapshotChanged(snapshot).emit(&handle);
+            });
+            // Remove this once `ZoomController` is real, so a meeting blocks the installation.
+            if published {
+                engine = engine.ignoring_meeting();
+            }
+            let engine = Arc::new(engine);
             app.manage(simulator);
             app.manage(engine.clone());
 
+            let updates = engine.clone();
+            tauri::async_runtime::spawn(async move { updates.check_for_update().await });
             tauri::async_runtime::spawn(async move {
                 engine.connect().await;
                 loop {

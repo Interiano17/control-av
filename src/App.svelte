@@ -8,6 +8,7 @@
   import SpeakerSection from "./components/SpeakerSection.svelte";
   import StatusBar from "./components/StatusBar.svelte";
   import SystemCheck from "./components/SystemCheck.svelte";
+  import UpdateNotice from "./components/UpdateNotice.svelte";
   import { createApp, errorText } from "./lib/app-state.svelte";
 
   const app = createApp();
@@ -47,6 +48,9 @@
     {/if}
 
     {#if snapshot}
+      {#if snapshot.update}
+        <UpdateNotice {app} update={snapshot.update} />
+      {/if}
       {#if snapshot.state.kind === "error"}
         <ErrorPanel {app} error={snapshot.state} />
       {/if}

@@ -338,3 +338,167 @@ async fn settings_survive_a_restart() {
     assert_eq!(reopened.config(), config);
     assert_eq!(reopened.snapshot().saved_assignments, [["Ana".to_string()]]);
 }
+
+fn offer(lab: &Lab) -> UpdateOffer {
+    lab.engine.snapshot().update.expect("there should be an update")
+}
+
+/// An update was found and Zoom is closed.
+async fn lab_with_update() -> Lab {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    lab.engine.check_for_update().await;
+    assert_eq!(offer(&lab).blocked, None);
+    lab.system.take_changes();
+    lab
+}
+
+fn update_changes(lab: &Lab) -> Vec<&'static str> {
+    lab.system.take_changes().into_iter().map(|change| change.what).filter(|what| what.contains("update")).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_is_only_installed_when_asked() {
+    let lab = lab_with_update().await;
+    lab.engine.refresh().await;
+    assert!(update_changes(&lab).is_empty());
+
+    lab.seen.lock().unwrap().clear();
+    lab.engine.install_update().await.unwrap();
+    assert_eq!(update_changes(&lab), ["download_update", "install_update"]);
+    assert_eq!(lab.engine.snapshot().update, None);
+    let seen = lab.seen.lock().unwrap();
+    let installing = seen
+        .iter()
+        .find(|shot| shot.update.as_ref().is_some_and(|update| update.stage == UpdateStage::Installing))
+        .unwrap();
+    assert!(installing.allowed.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dismissed_update_goes_away() {
+    let lab = lab_with_update().await;
+    lab.engine.dismiss_update();
+    assert_eq!(lab.engine.snapshot().update, None);
+    assert!(lab.engine.install_update().await.is_err());
+    assert!(update_changes(&lab).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_internet_the_app_works_the_same() {
+    for kind in [FaultKind::Error, FaultKind::Hang] {
+        let lab = Lab::new();
+        lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
+        lab.engine.check_for_update().await;
+        let snapshot = lab.engine.snapshot();
+        assert_eq!((snapshot.update, snapshot.state), (None, AppState::Idle));
+        assert_eq!(snapshot.log[0].level, LogLevel::Info);
+        lab.run(Action::PutSpeaker).await;
+        assert_eq!(lab.state(), AppState::SpeakerOnTv);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_meeting_blocks_the_installation() {
+    let lab = lab_with_update().await;
+    // It starts just before pressing the button, without time for a refresh.
+    lab.system.simulate(SimulatorChange::InMeeting { on: true });
+    assert!(lab.engine.install_update().await.is_err());
+    assert!(offer(&lab).blocked.unwrap().contains("reunión"));
+    assert!(update_changes(&lab).is_empty());
+
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    lab.engine.refresh().await;
+    assert_eq!(offer(&lab).blocked, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_simulated_meeting_can_be_ignored() {
+    let system = MockSystem::new(Duration::ZERO);
+    let engine = Engine::new(system.platform(), &test_dir(), Config::simulated(), true, |_| {}).ignoring_meeting();
+    engine.check_for_update().await;
+    assert_eq!(engine.snapshot().update.unwrap().blocked, None);
+    engine.run(Action::PutSpeaker).await.unwrap();
+    assert!(engine.install_update().await.is_err(), "the state still blocks it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_is_never_installed_outside_the_normal_state() {
+    for mode in MODES.into_iter().filter(|mode| *mode != Mode::Idle) {
+        let lab = lab_with_update().await;
+        lab.system.simulate(SimulatorChange::InMeeting { on: true });
+        lab.go_to(mode).await;
+        lab.system.simulate(SimulatorChange::InMeeting { on: false });
+        assert!(lab.engine.install_update().await.is_err(), "{mode:?}");
+        assert!(update_changes(&lab).is_empty(), "{mode:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_never_interrupts_an_action() {
+    let lab = lab_with_update().await;
+    let (action, install) = tokio::join!(lab.engine.run(Action::PutSpeaker), lab.engine.install_update());
+    assert!(action.is_ok() && install.is_err());
+    assert!(update_changes(&lab).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_happens_during_the_download_stops_the_installation() {
+    let lab = lab_with_update().await;
+    let start_speech = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(offer(&lab).stage, UpdateStage::Downloading);
+        lab.run(Action::PutSpeaker).await;
+    };
+    let (install, ()) = tokio::join!(lab.engine.install_update(), start_speech);
+    assert!(install.is_err());
+    assert_eq!(lab.state(), AppState::SpeakerOnTv);
+    assert_eq!(update_changes(&lab), ["download_update"]);
+
+    let lab = lab_with_update().await;
+    let start_meeting = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        lab.system.simulate(SimulatorChange::InMeeting { on: true });
+    };
+    let (install, ()) = tokio::join!(lab.engine.install_update(), start_meeting);
+    assert!(install.unwrap_err().contains("reunión"));
+    assert_eq!(offer(&lab).stage, UpdateStage::Available);
+    assert_eq!(update_changes(&lab), ["download_update"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_can_start_while_installing() {
+    let lab = lab_with_update().await;
+    let press_buttons = async {
+        // The simulated download takes 50 ms and the installation another 50.
+        tokio::time::sleep(Duration::from_millis(75)).await;
+        assert_eq!(offer(&lab).stage, UpdateStage::Installing);
+        assert!(lab.engine.run(Action::PutSpeaker).await.is_err());
+        assert!(lab.engine.save_config(Config::simulated()).await.is_err());
+        assert!(lab.engine.install_update().await.is_err());
+        lab.engine.dismiss_update();
+        assert_eq!(offer(&lab).stage, UpdateStage::Installing);
+    };
+    let (install, ()) = tokio::join!(lab.engine.install_update(), press_buttons);
+    install.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_update_can_be_tried_again() {
+    for after in 0..2 {
+        for kind in [FaultKind::Error, FaultKind::Hang] {
+            // Only a download can hang: the real installation is one call to Windows.
+            if (after, kind) == (1, FaultKind::Hang) {
+                continue;
+            }
+            let lab = lab_with_update().await;
+            lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after }) });
+            assert!(lab.engine.install_update().await.is_err());
+            assert_eq!(offer(&lab).stage, UpdateStage::Available);
+            let snapshot = lab.engine.snapshot();
+            assert_eq!(snapshot.log[0].level, LogLevel::Error);
+            assert!(snapshot.allowed.contains(&Action::PutSpeaker));
+            lab.engine.install_update().await.unwrap();
+        }
+    }
+}

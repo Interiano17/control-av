@@ -1,6 +1,7 @@
 //! What the app needs from Windows, OBS and Zoom. The state machine only knows these traits.
 //!
-//! Real implementations will live under `#[cfg(windows)]`. Until then every build uses `mock`.
+//! Real implementations will live under `#[cfg(windows)]`. Until then every build uses `mock`,
+//! except for updates, which are real in published builds.
 
 use std::sync::Arc;
 
@@ -97,6 +98,7 @@ pub trait WindowManager: Send + Sync {
 
 #[async_trait]
 pub trait ZoomController: Send + Sync {
+    /// `false` also when Zoom is closed. An error means it could not be known.
     async fn in_meeting(&self) -> Result<bool>;
     async fn participants(&self) -> Result<Vec<Participant>>;
     /// Spotlights one person and replaces any other spotlight.
@@ -105,10 +107,20 @@ pub trait ZoomController: Send + Sync {
     async fn remove_spotlight(&self, id: &str) -> Result<()>;
 }
 
+#[async_trait]
+pub trait Updater: Send + Sync {
+    /// Version of the update, if there is one.
+    async fn check(&self) -> Result<Option<String>>;
+    async fn download(&self) -> Result<()>;
+    /// Installs what was downloaded. The real one closes the app.
+    async fn install(&self) -> Result<()>;
+}
+
 #[derive(Clone)]
 pub struct Platform {
     pub obs: Arc<dyn Obs>,
     pub displays: Arc<dyn Displays>,
     pub windows: Arc<dyn WindowManager>,
     pub zoom: Arc<dyn ZoomController>,
+    pub updater: Arc<dyn Updater>,
 }
