@@ -1,6 +1,6 @@
 [package]
 name = "control-av"
-version = "0.1.0"
+version = "0.1.1"
 description = "Control de audio y video con un solo botón"
 edition = "2021"
 rust-version = "1.92"
