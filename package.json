@@ -1,0 +1,32 @@
+{
+  "name": "control-av",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "bindings": "cross-env UPDATE_BINDINGS=1 cargo test --manifest-path src-tauri/Cargo.toml bindings_match",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@sveltejs/ts-content-mapper": "^0.2.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.1",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/svelte": "^5.4.2",
+    "cross-env": "^10.1.0",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.62.0",
+    "svelte-check": "^4.8.1",
+    "typescript": "~7.1",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

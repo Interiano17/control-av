@@ -1,0 +1,140 @@
+//! States, the buttons that move between them, and nothing else.
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// States where nothing is wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    Idle,
+    SpeakerOnTv,
+    ImageShown,
+    AssignmentPreparing,
+    AssignmentLive,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AppState {
+    Idle,
+    SpeakerOnTv,
+    ImageShown,
+    AssignmentPreparing,
+    AssignmentLive,
+    Error {
+        step: String,
+        message: String,
+        /// The failed step and the ones after it, to finish by hand.
+        remaining: Vec<String>,
+        /// Where "Ya lo terminé a mano" leads.
+        target: Mode,
+    },
+}
+
+impl From<Mode> for AppState {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Idle => Self::Idle,
+            Mode::SpeakerOnTv => Self::SpeakerOnTv,
+            Mode::ImageShown => Self::ImageShown,
+            Mode::AssignmentPreparing => Self::AssignmentPreparing,
+            Mode::AssignmentLive => Self::AssignmentLive,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    PutSpeaker,
+    EndSpeech,
+    ShowImage,
+    HideImage,
+    PrepareAssignment,
+    CancelAssignment,
+    StartAssignment,
+    EndAssignment,
+    Restore,
+    /// "Ya lo terminé a mano".
+    ConfirmManual,
+}
+
+impl Action {
+    pub const ALL: [Action; 10] = [
+        Action::PutSpeaker,
+        Action::EndSpeech,
+        Action::ShowImage,
+        Action::HideImage,
+        Action::PrepareAssignment,
+        Action::CancelAssignment,
+        Action::StartAssignment,
+        Action::EndAssignment,
+        Action::Restore,
+        Action::ConfirmManual,
+    ];
+
+    /// Text for the action log.
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::PutSpeaker => "Poner discursante en las teles",
+            Action::EndSpeech => "Terminar discurso",
+            Action::ShowImage => "Mostrar imagen",
+            Action::HideImage => "Quitar imagen",
+            Action::PrepareAssignment => "Preparar asignación",
+            Action::CancelAssignment => "Cancelar asignación",
+            Action::StartAssignment => "Iniciar asignación",
+            Action::EndAssignment => "Terminar asignación",
+            Action::Restore => "Restaurar",
+            Action::ConfirmManual => "Ya lo terminé a mano",
+        }
+    }
+}
+
+impl AppState {
+    /// Where an action leads from this state, or `None` if it does not apply.
+    pub fn next(&self, action: Action) -> Option<Mode> {
+        match (self, action) {
+            (_, Action::Restore) => Some(Mode::Idle),
+            (Self::Error { target, .. }, Action::ConfirmManual) => Some(*target),
+            (Self::Idle, Action::PutSpeaker) => Some(Mode::SpeakerOnTv),
+            (Self::SpeakerOnTv, Action::ShowImage) => Some(Mode::ImageShown),
+            (Self::ImageShown, Action::HideImage) => Some(Mode::SpeakerOnTv),
+            (Self::SpeakerOnTv, Action::EndSpeech) => Some(Mode::Idle),
+            (Self::Idle, Action::PrepareAssignment) => Some(Mode::AssignmentPreparing),
+            (Self::AssignmentPreparing, Action::CancelAssignment) => Some(Mode::Idle),
+            (Self::AssignmentPreparing, Action::StartAssignment) => Some(Mode::AssignmentLive),
+            (Self::AssignmentLive, Action::EndAssignment) => Some(Mode::Idle),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_state_accepts_only_its_own_actions() {
+        use Action::*;
+        let error = AppState::Error {
+            step: String::new(),
+            message: String::new(),
+            remaining: vec![],
+            target: Mode::ImageShown,
+        };
+        let expected = [
+            (AppState::Idle, vec![PutSpeaker, PrepareAssignment, Restore]),
+            (AppState::SpeakerOnTv, vec![EndSpeech, ShowImage, Restore]),
+            (AppState::ImageShown, vec![HideImage, Restore]),
+            (AppState::AssignmentPreparing, vec![CancelAssignment, StartAssignment, Restore]),
+            (AppState::AssignmentLive, vec![EndAssignment, Restore]),
+            (error, vec![Restore, ConfirmManual]),
+        ];
+        for (state, actions) in expected {
+            let accepted: Vec<Action> =
+                Action::ALL.into_iter().filter(|action| state.next(*action).is_some()).collect();
+            assert_eq!(accepted, actions, "{state:?}");
+        }
+    }
+}

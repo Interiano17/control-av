@@ -1,0 +1,136 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#eef1f4, #14181d);
+  --surface: light-dark(#ffffff, #1e242b);
+  --sunken: light-dark(#f4f6f8, #181d23);
+  --line: light-dark(#cfd6dd, #37414c);
+  --ink: light-dark(#17212b, #eef2f6);
+  --muted: light-dark(#52606d, #a9b5c1);
+  --action: light-dark(#0b5cad, #2f7fd1);
+  --action-hover: light-dark(#094b8e, #4390df);
+  --ok: light-dark(#157a3e, #57c884);
+  --ok-bg: light-dark(#e0f4e7, #173526);
+  --bad: light-dark(#b3261e, #ff8a80);
+  --bad-bg: light-dark(#fdecea, #43201e);
+  --warn-ink: light-dark(#6b4700, #ffd98a);
+  --warn-bg: light-dark(#fff1cc, #3d300f);
+  --radius: 10px;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.25rem;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--action);
+}
+
+button.primary {
+  border-color: var(--action);
+  background: var(--action);
+  color: #fff;
+}
+
+button.primary:hover:not(:disabled) {
+  border-color: var(--action-hover);
+  background: var(--action-hover);
+}
+
+button.big {
+  min-height: 76px;
+  font-size: 1.2rem;
+}
+
+button:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 3px solid var(--action);
+  outline-offset: 2px;
+}
+
+input,
+select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+input[type="checkbox"] {
+  width: 20px;
+  min-height: 20px;
+  height: 20px;
+  flex: none;
+}
+
+dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+
+.muted {
+  color: var(--muted);
+}

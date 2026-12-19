@@ -1,0 +1,20 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.DS_Store
+
+# Updater signing keys must never be committed
+*.key
+*.key.pub
+.env
+.env.*
+
+# Diagnostic output may contain names of real people
+diagnostico/
+docs/diagnostico/
+
+# Private project notes, kept only on this computer
+CLAUDE.md
+docs/ESPECIFICACION.md

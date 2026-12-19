@@ -1,0 +1,53 @@
+import { commands, events, type Action, type SimulatorChange, type SimulatorState, type Snapshot } from "./bindings";
+
+/** Mirror of the state in Rust. It shows what arrives and sends requests; it decides nothing. */
+class AppStore {
+  snapshot = $state.raw<Snapshot | null>(null);
+  simulator = $state.raw<SimulatorState | null>(null);
+  /** Last request that could not be done. */
+  notice = $state<string | null>(null);
+
+  async start(): Promise<() => void> {
+    const stop = await events.snapshotChanged.listen(({ payload }) => {
+      this.snapshot = payload;
+      if (this.simulator) void this.loadSimulator();
+    });
+    const first = await commands.getSnapshot();
+    // An event may have arrived while waiting, and it is newer.
+    this.snapshot ??= first;
+    await this.loadSimulator();
+    return stop;
+  }
+
+  can = (action: Action): boolean => this.snapshot?.allowed.includes(action) ?? false;
+
+  run = (action: Action) => this.attempt(() => commands.runAction(action));
+  prepare = (names: string[]) => this.attempt(() => commands.prepareAssignment(names));
+  choose = (slot: number, id: string) => this.attempt(() => commands.chooseParticipant(slot, id));
+  saveNames = (names: string[]) => this.attempt(() => commands.saveAssignment(names));
+  removeNames = (names: string[]) => this.attempt(() => commands.removeAssignment(names));
+
+  async simulate(change: SimulatorChange) {
+    await this.attempt(() => commands.changeSimulator(change));
+    await this.loadSimulator();
+  }
+
+  private async loadSimulator() {
+    this.simulator = await commands.getSimulator();
+  }
+
+  private async attempt(request: () => Promise<unknown>) {
+    this.notice = null;
+    try {
+      await request();
+    } catch (error) {
+      this.notice = errorText(error);
+    }
+  }
+}
+
+export const errorText = (error: unknown): string =>
+  typeof error === "string" ? error : "Algo salió mal en la app. Cierra y vuelve a abrirla.";
+
+export const createApp = () => new AppStore();
+export type App = AppStore;

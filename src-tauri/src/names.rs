@@ -1,0 +1,229 @@
+//! Flexible comparison between the names typed by the volunteer and the ones shown in Zoom.
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+
+use crate::platform::Participant;
+
+const PREFIXES: [&str; 6] = ["hno", "hna", "hnos", "hnas", "hermano", "hermana"];
+
+/// Words of a name, without case, accents, "(iPhone)" style suffixes or "Hno." style prefixes.
+pub fn words(name: &str) -> Vec<String> {
+    let mut depth = 0u32;
+    let mut plain = String::new();
+    for letter in name.nfd().filter(|letter| !is_combining_mark(*letter)) {
+        match letter {
+            '(' | '[' => {
+                depth += 1;
+                plain.push(' ');
+            }
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            _ if letter.is_alphanumeric() => plain.extend(letter.to_lowercase()),
+            _ => plain.push(' '),
+        }
+    }
+    plain.split_whitespace().skip_while(|word| PREFIXES.contains(word)).map(str::to_string).collect()
+}
+
+pub fn same_name(a: &str, b: &str) -> bool {
+    let a = words(a);
+    !a.is_empty() && a == words(b)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&Participant> for Candidate {
+    fn from(participant: &Participant) -> Self {
+        Self { id: participant.id.clone(), name: participant.name.clone() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SlotStatus {
+    NotFound,
+    /// The volunteer has to choose. The app never guesses.
+    Ambiguous {
+        candidates: Vec<Candidate>,
+    },
+    /// Both names point to the same person.
+    SameAsOther {
+        participant: Candidate,
+    },
+    CameraOff {
+        participant: Candidate,
+    },
+    Ready {
+        participant: Candidate,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct Slot {
+    pub name: String,
+    pub status: SlotStatus,
+}
+
+impl Slot {
+    pub fn ready(&self) -> Option<&Candidate> {
+        match &self.status {
+            SlotStatus::Ready { participant } => Some(participant),
+            _ => None,
+        }
+    }
+}
+
+enum Match<'a> {
+    None,
+    One(&'a Participant),
+    Many(Vec<&'a Participant>),
+}
+
+fn find<'a>(typed: &str, participants: &[&'a Participant]) -> Match<'a> {
+    let typed = words(typed);
+    if typed.is_empty() {
+        return Match::None;
+    }
+    let contains = |all: &[String], part: &[String]| part.iter().all(|word| all.contains(word));
+    let mut full = Vec::new();
+    let mut partial = Vec::new();
+    for participant in participants {
+        let shown = words(&participant.name);
+        if contains(&shown, &typed) {
+            full.push(*participant);
+        } else if !shown.is_empty() && contains(&typed, &shown) {
+            // Zoom shows less than what was typed, for example just "Ana".
+            partial.push(*participant);
+        }
+    }
+    match (full.as_slice(), partial.is_empty()) {
+        ([], true) => Match::None,
+        ([only], true) => Match::One(only),
+        _ => Match::Many(full.into_iter().chain(partial).collect()),
+    }
+}
+
+/// Finds who each typed name is. `chosen` holds the ids picked by the volunteer.
+pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Participant], own_name: &str) -> Vec<Slot> {
+    let others: Vec<&Participant> =
+        participants.iter().filter(|participant| !same_name(&participant.name, own_name)).collect();
+    let mut taken: Vec<String> = Vec::new();
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let picked = chosen
+                .get(index)
+                .and_then(Option::as_ref)
+                .and_then(|id| others.iter().find(|participant| &participant.id == id));
+            let found = match picked {
+                Some(participant) => Match::One(participant),
+                None => find(name, &others),
+            };
+            let status = match found {
+                Match::None => SlotStatus::NotFound,
+                Match::Many(list) => {
+                    SlotStatus::Ambiguous { candidates: list.into_iter().map(Candidate::from).collect() }
+                }
+                Match::One(participant) if taken.contains(&participant.id) => {
+                    SlotStatus::SameAsOther { participant: participant.into() }
+                }
+                Match::One(participant) => {
+                    taken.push(participant.id.clone());
+                    if participant.video_on {
+                        SlotStatus::Ready { participant: participant.into() }
+                    } else {
+                        SlotStatus::CameraOff { participant: participant.into() }
+                    }
+                }
+            };
+            Slot { name: name.clone(), status }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn people(list: &[(&str, bool)]) -> Vec<Participant> {
+        list.iter()
+            .enumerate()
+            .map(|(index, (name, video_on))| Participant {
+                id: format!("p{index}"),
+                name: name.to_string(),
+                video_on: *video_on,
+                spotlighted: false,
+            })
+            .collect()
+    }
+
+    fn status(typed: &str, list: &[(&str, bool)]) -> SlotStatus {
+        resolve(&[typed.to_string()], &[None], &people(list), "Audio y Video").remove(0).status
+    }
+
+    fn is_ready(status: SlotStatus, id: &str) -> bool {
+        matches!(status, SlotStatus::Ready { participant } if participant.id == id)
+    }
+
+    #[test]
+    fn ignores_case_accents_prefixes_and_devices() {
+        for shown in ["ANA LOPEZ", "Hna. Ana López (iPhone)", "hermana ana lopez", "Ana  López (Android)", "López, Ana"]
+        {
+            assert!(is_ready(status("Ana López", &[(shown, true)]), "p0"), "{shown}");
+            assert!(is_ready(status("Hna. ana lopez", &[(shown, true)]), "p0"), "{shown}");
+        }
+        // Accents typed as separate characters are the same name.
+        assert!(is_ready(status("Jose\u{301} Nun\u{303}ez", &[("José Núñez", true)]), "p0"));
+    }
+
+    #[test]
+    fn compares_whole_words() {
+        assert_eq!(status("Ana", &[("Anabel Ruiz", true)]), SlotStatus::NotFound);
+        assert_eq!(status("Hna.", &[("Ana", true)]), SlotStatus::NotFound);
+        assert_eq!(status("Ana", &[]), SlotStatus::NotFound);
+    }
+
+    #[test]
+    fn asks_when_more_than_one_person_fits() {
+        let list = [("Ana López", true), ("Ana López García", true), ("José", true)];
+        assert!(matches!(status("Ana López", &list), SlotStatus::Ambiguous { candidates } if candidates.len() == 2));
+        assert!(matches!(
+            status("Ana López", &[("Ana López", true), ("Ana López", true)]),
+            SlotStatus::Ambiguous { candidates } if candidates.len() == 2
+        ));
+    }
+
+    #[test]
+    fn asks_when_zoom_shows_less_than_what_was_typed() {
+        assert!(matches!(status("Ana López", &[("Ana", true)]), SlotStatus::Ambiguous { .. }));
+    }
+
+    #[test]
+    fn the_choice_is_respected_until_that_person_leaves() {
+        let names = ["Ana".to_string()];
+        let chosen = [Some("p1".to_string())];
+        let list = people(&[("Ana López", true), ("Ana Ruiz", true)]);
+        assert!(is_ready(resolve(&names, &chosen, &list, "").remove(0).status, "p1"));
+        assert!(is_ready(resolve(&names, &chosen, &list[..1], "").remove(0).status, "p0"));
+    }
+
+    #[test]
+    fn never_offers_the_own_camera() {
+        assert_eq!(status("Audio", &[("Audio y Video (Yo)", true)]), SlotStatus::NotFound);
+    }
+
+    #[test]
+    fn reports_camera_and_repeated_person() {
+        assert!(matches!(status("Ana", &[("Ana", false)]), SlotStatus::CameraOff { .. }));
+        let slots = resolve(&["Ana".into(), "López".into()], &[None, None], &people(&[("Ana López", true)]), "");
+        assert!(slots[0].ready().is_some());
+        assert!(matches!(slots[1].status, SlotStatus::SameAsOther { .. }));
+    }
+}

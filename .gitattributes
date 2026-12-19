@@ -1,0 +1,3 @@
+* text=auto
+*.ps1 text eol=crlf
+src/lib/bindings.ts text eol=lf linguist-generated
