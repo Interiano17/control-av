@@ -22,7 +22,7 @@ pub struct WindowsDisplays;
 #[async_trait]
 impl Displays for WindowsDisplays {
     async fn list(&self) -> Result<Vec<Display>> {
-        on_windows(read).await
+        on_windows(|_| read()).await
     }
 }
 
@@ -34,7 +34,7 @@ struct Monitor {
     name: String,
 }
 
-fn read() -> Result<Vec<Display>> {
+pub fn read() -> Result<Vec<Display>> {
     let monitors = monitors();
     let mut displays: Vec<Display> = screens()?
         .into_iter()

@@ -1,6 +1,10 @@
 //! Real screens and windows. Everything here only compiles on Windows.
 
 pub mod displays;
+pub mod manager;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use ::windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -25,11 +29,38 @@ impl Drop for RealPixels {
     }
 }
 
+/// Whether somebody still waits for an action. Giving up cannot stop a call to Windows halfway, but
+/// it stops the ones after it.
+#[derive(Clone)]
+struct Turn(Arc<AtomicBool>);
+
+impl Turn {
+    fn check(&self) -> Result<()> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(PlatformError::Other("La acción ya se había dado por fallida.".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Dropped with the future that waits, for example when its time is up.
+struct GiveUp(Turn);
+
+impl Drop for GiveUp {
+    fn drop(&mut self) {
+        self.0 .0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Windows calls can block, so they run outside the threads that keep the app alive.
-async fn on_windows<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+async fn on_windows<T: Send + 'static>(work: impl FnOnce(&Turn) -> Result<T> + Send + 'static) -> Result<T> {
+    let turn = Turn(Arc::default());
+    let _waiting = GiveUp(turn.clone());
     let task = tokio::task::spawn_blocking(move || {
+        // It may have waited for a free thread.
+        turn.check()?;
         let _pixels = RealPixels::new();
-        work()
+        work(&turn)
     });
     task.await.unwrap_or_else(|_| Err(PlatformError::Other("Ocurrió un error inesperado en la app.".into())))
 }

@@ -1,4 +1,4 @@
-import type { AppState, Mode, Source, Sources } from "./bindings";
+import type { AppState, Mode, Source, Sources, WindowRole } from "./bindings";
 
 interface ModeText {
   title: string;
@@ -12,6 +12,13 @@ export const modeTexts: Record<Mode, ModeText> = {
   assignmentPreparing: { title: "Preparando asignación", onTv: "JW Library" },
   assignmentLive: { title: "Asignación en curso", onTv: "Participantes por Zoom" },
 };
+
+export const windowRoles: [WindowRole, string][] = [
+  ["zoomMain", "Ventana principal de Zoom"],
+  ["zoomSecond", "Segunda ventana de Zoom"],
+  ["zoomParticipants", "Panel de participantes de Zoom"],
+  ["jwMedia", "Ventana multimedia de JW Library"],
+];
 
 export const sourceNotes: Record<Source, string | null> = { real: null, simulated: "simulado", byHand: "a mano" };
 

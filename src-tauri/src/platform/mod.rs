@@ -11,14 +11,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::config::{ObsConfig, WindowPattern};
-#[cfg(all(windows, feature = "real-equipment"))]
-use windows::displays::WindowsDisplays;
-
+use desk::Placement;
 use mock::MockSystem;
+use timer_guard::TimerGuard;
 
+pub mod desk;
 pub mod mock;
 #[cfg(feature = "real-equipment")]
 mod obs;
+pub mod timer_guard;
 #[cfg(all(windows, feature = "real-equipment"))]
 mod windows;
 
@@ -48,11 +49,15 @@ impl Sources {
         zoom: Source::Simulated,
     };
 
+    pub fn any_simulated(self) -> bool {
+        [self.obs, self.displays, self.windows, self.zoom].contains(&Source::Simulated)
+    }
+
     /// Settings of simulated equipment never mix with the real ones.
     pub fn data_dir(self, base: &Path) -> PathBuf {
         if self == Self::SIMULATED {
             base.join("simulated")
-        } else if [self.obs, self.displays, self.windows, self.zoom].contains(&Source::Simulated) {
+        } else if self.any_simulated() {
             base.join("mixed")
         } else {
             base.into()
@@ -75,6 +80,8 @@ pub enum PlatformError {
     SceneNotFound(String),
     #[error("No se encontró la ventana: {0}.")]
     WindowNotFound(String),
+    #[error("La ventana «{0}» está minimizada. Ábrela primero.")]
+    WindowMinimized(String),
     #[error("Zoom no está en una reunión.")]
     NotInMeeting,
     #[error("No se encontró a {0} en la reunión.")]
@@ -108,14 +115,16 @@ pub struct WindowRef {
     pub title: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Placement {
-    pub display: u32,
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub maximized: bool,
+/// An open window, to choose it in Settings instead of typing how to recognize it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    /// What will recognize it next time.
+    pub pattern: WindowPattern,
+    /// Number of its screen.
+    pub display: Option<u32>,
+    pub minimized: bool,
+    pub always_on_top: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -144,17 +153,22 @@ pub trait Displays: Send + Sync {
     async fn list(&self) -> Result<Vec<Display>>;
 }
 
+/// Changing a window needs a `TimerGuard`. If the action is dropped before it ends, whatever had not
+/// been done yet is never done.
 #[async_trait]
 pub trait WindowManager: Send + Sync {
+    /// Windows that can be chosen in Settings.
+    async fn list(&self) -> Result<Vec<WindowInfo>>;
+    /// Fails if there are several. The app never picks one by itself.
     async fn find(&self, pattern: &WindowPattern) -> Result<Option<WindowRef>>;
     async fn placement(&self, window: &WindowRef) -> Result<Placement>;
-    /// Window on top of the others on one screen.
+    /// The window that is seen on one screen.
     async fn topmost_on(&self, display: &Display) -> Result<Option<WindowRef>>;
     /// Puts a window above the others without moving it.
-    async fn raise(&self, window: &WindowRef) -> Result<()>;
+    async fn raise(&self, window: &WindowRef, guard: &TimerGuard) -> Result<()>;
     /// Moves a window to a screen, maximized and on top.
-    async fn move_to(&self, window: &WindowRef, display: &Display) -> Result<()>;
-    async fn restore(&self, window: &WindowRef, placement: &Placement) -> Result<()>;
+    async fn move_to(&self, window: &WindowRef, display: &Display, guard: &TimerGuard) -> Result<()>;
+    async fn restore(&self, window: &WindowRef, placement: &Placement, guard: &TimerGuard) -> Result<()>;
 }
 
 #[async_trait]
@@ -181,15 +195,14 @@ pub trait Updater: Send + Sync {
 pub struct Platform {
     pub obs: Arc<dyn Obs>,
     pub displays: Arc<dyn Displays>,
-    /// The screens of this computer, only to look at them in Settings. Present while the windows are
-    /// still simulated, because those live on simulated screens.
-    pub displays_preview: Option<Arc<dyn Displays>>,
     pub windows: Arc<dyn WindowManager>,
     /// `None` while the volunteer does it by hand. A simulated Zoom next to real equipment would
     /// say that somebody was spotlighted when nothing happened.
     pub zoom: Option<Arc<dyn ZoomController>>,
     pub updater: Arc<dyn Updater>,
     pub sources: Sources,
+    /// This is the trial app: windows can be tested one by one, and the computer may have no timer.
+    pub trial: bool,
 }
 
 /// The parts this build uses. The only place that decides what is real.
@@ -202,14 +215,22 @@ pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
 #[cfg(feature = "real-equipment")]
 pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
     let simulated = simulator.platform();
-    Platform {
+    let platform = Platform {
         obs: Arc::new(obs::ObsWebSocket::default()),
         zoom: None,
-        #[cfg(windows)]
-        displays_preview: Some(Arc::new(WindowsDisplays)),
         sources: Sources { obs: Source::Real, zoom: Source::ByHand, ..simulated.sources },
+        trial: true,
         ..simulated
-    }
+    };
+    // Screens and windows go together: a real window cannot be on a simulated screen.
+    #[cfg(windows)]
+    let platform = Platform {
+        displays: Arc::new(windows::displays::WindowsDisplays),
+        windows: Arc::new(windows::manager::WindowsManager::default()),
+        sources: Sources { displays: Source::Real, windows: Source::Real, ..platform.sources },
+        ..platform
+    };
+    platform
 }
 
 #[cfg(test)]
@@ -227,9 +248,11 @@ mod tests {
 
     #[test]
     fn real_equipment_needs_the_feature() {
-        let sources = assemble(&MockSystem::new(std::time::Duration::ZERO)).sources;
-        if cfg!(feature = "real-equipment") {
-            assert_eq!((sources.obs, sources.zoom), (Source::Real, Source::ByHand));
+        let Platform { sources, trial, .. } = assemble(&MockSystem::new(std::time::Duration::ZERO));
+        assert_eq!(trial, cfg!(feature = "real-equipment"));
+        if trial {
+            let windows = if cfg!(windows) { Source::Real } else { Source::Simulated };
+            assert_eq!(sources, Sources { obs: Source::Real, displays: windows, windows, zoom: Source::ByHand });
         } else {
             assert_eq!(sources, Sources::SIMULATED);
         }

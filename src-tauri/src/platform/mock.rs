@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::desk::{self, Area, Desk, Hands, Kept, OpenWindow};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -36,19 +37,12 @@ pub struct Change {
     pub displays: Vec<u32>,
 }
 
-struct MockWindow {
-    id: u64,
-    title: &'static str,
-    placement: Placement,
-}
-
 struct World {
     obs_connected: bool,
     scenes: Vec<String>,
     scene: String,
-    displays: Vec<Display>,
-    /// Front to back.
-    windows: Vec<MockWindow>,
+    desk: Desk,
+    kept: Kept,
     in_meeting: bool,
     participants: Vec<Participant>,
     fault: Option<Fault>,
@@ -87,16 +81,18 @@ pub struct MockSystem {
 
 const TV: u32 = 4;
 const JW_WINDOW: u64 = 1;
+/// Border of a maximized window that falls on the next screen.
+const OVERHANG: i32 = 8;
 
-fn jw_window() -> MockWindow {
-    MockWindow { id: JW_WINDOW, title: "JW Library multimedia (simulado)", placement: full_screen(TV) }
+fn jw_window() -> OpenWindow {
+    full_screen(JW_WINDOW, "JW Library multimedia (simulado)", "JW Library (simulado)", TV)
 }
 
 pub fn simulated_display_id(index: u32) -> String {
     format!("simulado-{index}")
 }
 
-fn display(index: u32) -> Display {
+pub fn display(index: u32) -> Display {
     let names = ["Laptop", "Monitor AV", "Pantalla de arriba", "Extensor HDMI"];
     Display {
         index,
@@ -110,9 +106,84 @@ fn display(index: u32) -> Display {
     }
 }
 
-fn full_screen(index: u32) -> Placement {
-    let display = display(index);
-    Placement { display: index, x: display.x, y: 0, width: 1920, height: 1080, maximized: true }
+pub fn floating(id: u64, title: &str, program: &str, area: Area) -> OpenWindow {
+    OpenWindow {
+        id,
+        title: title.into(),
+        program: program.into(),
+        class_name: "Simulada".into(),
+        owner: 0,
+        root: id,
+        frame: area,
+        bounds: area,
+        normal: area,
+        maximized: false,
+        minimized: false,
+        topmost: false,
+        overlay: false,
+        own: false,
+    }
+}
+
+pub fn full_screen(id: u64, title: &str, program: &str, on: u32) -> OpenWindow {
+    let area = display(on).area();
+    let normal = Area { x: area.x + 100, y: area.y + 100, width: 800, height: 600 };
+    OpenWindow { frame: area.grown(OVERHANG), maximized: true, ..floating(id, title, program, normal) }
+}
+
+/// Windows without Windows: the same effects on a list in memory.
+impl Hands for Desk {
+    fn look(&self) -> Result<Desk> {
+        Ok(self.clone())
+    }
+
+    fn wait_until_ready(&self, _window: &WindowRef) -> Result<()> {
+        Ok(())
+    }
+
+    fn still_wanted(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn set_topmost(&mut self, id: u64, on: bool) -> Result<()> {
+        let mut window = self.windows.remove(self.position(id)?);
+        window.topmost = on;
+        let front = if on { 0 } else { self.windows.iter().take_while(|window| window.topmost).count() };
+        self.windows.insert(front, window);
+        Ok(())
+    }
+
+    fn place(&mut self, id: u64, area: Area) -> Result<()> {
+        self.set_frame(id, area)
+    }
+
+    fn maximize(&mut self, id: u64) -> Result<()> {
+        let index = self.position(id)?;
+        let home = self.home(self.windows[index].bounds).map(Display::area);
+        let window = &mut self.windows[index];
+        window.frame = home.unwrap_or(window.bounds).grown(OVERHANG);
+        window.maximized = true;
+        // It also takes the focus, which puts it in front.
+        let topmost = window.topmost;
+        self.set_topmost(id, topmost)
+    }
+
+    fn set_frame(&mut self, id: u64, frame: Area) -> Result<()> {
+        let index = self.position(id)?;
+        let window = &mut self.windows[index];
+        (window.frame, window.bounds, window.normal) = (frame, frame, frame);
+        (window.maximized, window.minimized) = (false, false);
+        Ok(())
+    }
+}
+
+impl Desk {
+    fn position(&self, id: u64) -> Result<usize> {
+        self.windows
+            .iter()
+            .position(|window| window.id == id)
+            .ok_or_else(|| PlatformError::WindowNotFound(String::new()))
+    }
 }
 
 impl MockSystem {
@@ -123,28 +194,25 @@ impl MockSystem {
             video_on,
             spotlighted: false,
         };
-        let floating = |display_index: u32, x: i32| Placement {
-            display: display_index,
-            x: display(display_index).x + x,
-            y: 80,
-            width: 900,
-            height: 700,
-            maximized: false,
-        };
+        const ZOOM: &str = "Zoom (simulado)";
+        let on = |index: u32, x: i32| Area { x: display(index).x + x, y: 80, width: 900, height: 700 };
         Arc::new(Self {
             delay,
             world: Mutex::new(World {
                 obs_connected: true,
                 scenes: ["Discursante", "Audio y video", "Lector", "Partes"].map(String::from).to_vec(),
                 scene: "Discursante".into(),
-                displays: (1..=4).map(display).collect(),
-                windows: vec![
-                    jw_window(),
-                    MockWindow { id: 2, title: "Zoom segunda (simulado)", placement: full_screen(TV) },
-                    MockWindow { id: 3, title: "Zoom principal (simulado)", placement: floating(1, 40) },
-                    MockWindow { id: 4, title: "Participantes (simulado)", placement: floating(2, 900) },
-                    MockWindow { id: 5, title: "Timer (simulado)", placement: full_screen(3) },
-                ],
+                desk: Desk {
+                    displays: (1..=4).map(display).collect(),
+                    windows: vec![
+                        jw_window(),
+                        full_screen(2, "Zoom segunda (simulado)", ZOOM, TV),
+                        floating(3, "Zoom principal (simulado)", ZOOM, on(1, 40)),
+                        floating(4, "Participantes (simulado)", ZOOM, on(2, 900)),
+                        full_screen(5, "Timer (simulado)", "Timer (simulado)", 3),
+                    ],
+                },
+                kept: Kept::default(),
                 in_meeting: true,
                 participants: vec![
                     person("own", "Audio y Video (Yo)", true),
@@ -164,11 +232,11 @@ impl MockSystem {
         Platform {
             obs: self.clone(),
             displays: self.clone(),
-            displays_preview: None,
             windows: self.clone(),
             zoom: Some(self.clone()),
             updater: self.clone(),
             sources: Sources::SIMULATED,
+            trial: false,
         }
     }
 
@@ -212,14 +280,10 @@ impl MockSystem {
         SimulatorState {
             obs_connected: world.obs_connected,
             in_meeting: world.in_meeting,
-            tv_connected: world.displays.iter().any(|display| display.index == TV),
-            jw_open: world.windows.iter().any(|window| window.id == JW_WINDOW),
+            tv_connected: world.desk.displays.iter().any(|display| display.index == TV),
+            jw_open: world.desk.windows.iter().any(|window| window.id == JW_WINDOW),
             scene: world.scene.clone(),
-            on_tv: world
-                .windows
-                .iter()
-                .find(|window| window.placement.display == TV)
-                .map_or_else(|| "Nada".into(), |window| window.title.to_string()),
+            on_tv: world.desk.shown_on(display(TV).area()).map_or_else(|| "Nada".into(), |window| window.title.clone()),
             participants: world.participants.clone(),
             fault: world.fault,
         }
@@ -231,15 +295,15 @@ impl MockSystem {
             SimulatorChange::ObsConnected { on } => world.obs_connected = on,
             SimulatorChange::InMeeting { on } => world.in_meeting = on,
             SimulatorChange::TvConnected { on } => {
-                world.displays.retain(|display| display.index != TV);
+                world.desk.displays.retain(|display| display.index != TV);
                 if on {
-                    world.displays.push(display(TV));
+                    world.desk.displays.push(display(TV));
                 }
             }
             SimulatorChange::JwOpen { on } => {
-                world.windows.retain(|window| window.id != JW_WINDOW);
+                world.desk.windows.retain(|window| window.id != JW_WINDOW);
                 if on {
-                    world.windows.insert(0, jw_window());
+                    world.desk.windows.insert(0, jw_window());
                 }
             }
             SimulatorChange::Camera { id, on } => {
@@ -265,18 +329,12 @@ impl MockSystem {
 
     #[cfg(test)]
     pub fn main_zoom_placement(&self) -> Placement {
-        self.world().windows.iter().find(|window| window.id == 3).unwrap().placement.clone()
+        let world = self.world();
+        world.desk.placement(&WindowRef { id: 3, title: String::new() }, &world.kept).unwrap()
     }
 }
 
 impl World {
-    fn window_index(&self, window: &WindowRef) -> Result<usize> {
-        self.windows
-            .iter()
-            .position(|candidate| candidate.id == window.id)
-            .ok_or_else(|| PlatformError::WindowNotFound(window.title.clone()))
-    }
-
     fn meeting(&self) -> Result<()> {
         if self.in_meeting {
             Ok(())
@@ -356,64 +414,46 @@ impl Obs for MockSystem {
 #[async_trait]
 impl Displays for MockSystem {
     async fn list(&self) -> Result<Vec<Display>> {
-        Ok(self.world().displays.clone())
+        Ok(self.world().desk.displays.clone())
     }
 }
 
 #[async_trait]
 impl WindowManager for MockSystem {
+    async fn list(&self) -> Result<Vec<WindowInfo>> {
+        Ok(self.world().desk.choices())
+    }
+
     async fn find(&self, pattern: &WindowPattern) -> Result<Option<WindowRef>> {
-        Ok(self
-            .world()
-            .windows
-            .iter()
-            .find(|window| !pattern.title.is_empty() && window.title.contains(&pattern.title))
-            .map(|window| WindowRef { id: window.id, title: window.title.into() }))
+        self.world().desk.find(pattern)
     }
 
     async fn placement(&self, window: &WindowRef) -> Result<Placement> {
         let world = self.world();
-        Ok(world.windows[world.window_index(window)?].placement.clone())
+        world.desk.placement(window, &world.kept)
     }
 
     async fn topmost_on(&self, display: &Display) -> Result<Option<WindowRef>> {
-        Ok(self
-            .world()
-            .windows
-            .iter()
-            .find(|window| window.placement.display == display.index)
-            .map(|window| WindowRef { id: window.id, title: window.title.into() }))
+        Ok(self.world().desk.shown_on(display.area()).map(WindowRef::from))
     }
 
-    async fn raise(&self, window: &WindowRef) -> Result<()> {
+    async fn raise(&self, window: &WindowRef, guard: &TimerGuard) -> Result<()> {
         let touched = self.placement(window).await?.display;
-        self.change("raise", vec![touched], |world| {
-            let index = world.window_index(window)?;
-            let raised = world.windows.remove(index);
-            world.windows.insert(0, raised);
-            Ok(())
-        })
-        .await
+        self.change("raise", vec![touched], |world| desk::raise(&mut world.desk, guard, &world.kept, window)).await
     }
 
-    async fn move_to(&self, window: &WindowRef, display: &Display) -> Result<()> {
+    async fn move_to(&self, window: &WindowRef, display: &Display, guard: &TimerGuard) -> Result<()> {
         let from = self.placement(window).await?.display;
         self.change("move_to", vec![from, display.index], |world| {
-            let index = world.window_index(window)?;
-            let mut moved = world.windows.remove(index);
-            moved.placement = full_screen(display.index);
-            world.windows.insert(0, moved);
-            Ok(())
+            desk::move_to(&mut world.desk, guard, &world.kept, window, display)
         })
         .await
     }
 
-    async fn restore(&self, window: &WindowRef, placement: &Placement) -> Result<()> {
+    async fn restore(&self, window: &WindowRef, placement: &Placement, guard: &TimerGuard) -> Result<()> {
         let from = self.placement(window).await?.display;
         self.change("restore", vec![from, placement.display], |world| {
-            let index = world.window_index(window)?;
-            world.windows[index].placement = placement.clone();
-            Ok(())
+            desk::restore(&mut world.desk, guard, &world.kept, window, placement)
         })
         .await
     }

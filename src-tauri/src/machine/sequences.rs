@@ -7,9 +7,11 @@ use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
 
 use super::state::Action;
-use crate::config::{Config, WindowPattern, ZoomWindow};
+use crate::config::{Config, TimingConfig, WindowRole, ZoomWindow};
 use crate::names::{same_name, Candidate};
-use crate::platform::{Display, Participant, Placement, Platform, PlatformError, Result, WindowRef, ZoomController};
+use crate::platform::desk::Placement;
+use crate::platform::timer_guard::TimerGuard;
+use crate::platform::{Display, Participant, Platform, PlatformError, Result, WindowRef, ZoomController};
 
 const VERIFY_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -111,33 +113,13 @@ impl Step {
 
     /// Runs the step and checks its effect. The error is a message for the volunteer.
     pub async fn run(self, context: &Context) -> std::result::Result<(), String> {
-        let limit = Duration::from_secs(context.config.timing.step_seconds.into());
-        match timeout(limit, self.act(context)).await {
-            Err(_) => return Err(format!("No hubo respuesta después de {} segundos.", limit.as_secs())),
-            Ok(Err(error)) => return Err(error.to_string()),
-            Ok(Ok(())) => {}
-        }
-
-        let limit = Duration::from_secs(context.config.timing.verify_seconds.into());
-        let deadline = Instant::now() + limit;
-        loop {
-            let reason = match timeout(limit, self.verify(context)).await {
-                Ok(Ok(true)) => return Ok(()),
-                Ok(Ok(false)) => "Se intentó, pero el cambio no se ve.".to_string(),
-                Ok(Err(error)) => format!("No se pudo comprobar el resultado. {error}"),
-                Err(_) => "No se pudo comprobar el resultado: no hubo respuesta.".to_string(),
-            };
-            if Instant::now() >= deadline {
-                return Err(reason);
-            }
-            sleep(VERIFY_INTERVAL).await;
-        }
+        act_and_verify(&context.config.timing, self.act(context), || self.verify(context)).await
     }
 
     async fn act(self, context: &Context) -> Result<()> {
         match self {
-            Step::RaiseSpeaker => context.raise_on_tv(&context.config.windows.zoom_second, SECOND_ZOOM).await,
-            Step::RaiseJwMedia => context.raise_on_tv(&context.config.windows.jw_media, JW_MEDIA).await,
+            Step::RaiseSpeaker => context.raise_on_tv(WindowRole::ZoomSecond).await,
+            Step::RaiseJwMedia => context.raise_on_tv(WindowRole::JwMedia).await,
             Step::TvScene => context.set_scene(&context.config.obs.tv_scene, "escena de las teles en OBS").await,
             Step::WebcamScene => {
                 context.set_scene(&context.config.obs.webcam_scene, "escena de la cámara en OBS").await
@@ -148,7 +130,7 @@ impl Step {
                 context.unspotlight(|person| person.id == own.id).await
             }
             Step::RememberZoomWindow => {
-                let window = context.window(context.assignment_pattern(), ZOOM_WINDOW).await?;
+                let window = context.window(context.assignment_window()).await?;
                 let placement = context.platform.windows.placement(&window).await?;
                 *context.saved() = Some(placement);
                 Ok(())
@@ -162,9 +144,8 @@ impl Step {
                 }
             }
             Step::ZoomWindowToTv => {
-                let display = context.tv().await?;
-                let window = context.window(context.assignment_pattern(), ZOOM_WINDOW).await?;
-                context.platform.windows.move_to(&window, &display).await
+                let window = context.window(context.assignment_window()).await?;
+                context.platform.windows.move_to(&window, &context.tv().await?, &context.guard()?).await
             }
             Step::UnspotlightAssignees => context.unspotlight(|person| context.is_assignee(person)).await,
             Step::ZoomWindowBack => context.zoom_window_back().await,
@@ -179,8 +160,8 @@ impl Step {
 
     async fn verify(self, context: &Context) -> Result<bool> {
         match self {
-            Step::RaiseSpeaker => context.on_top_of_tv(&context.config.windows.zoom_second, SECOND_ZOOM).await,
-            Step::RaiseJwMedia => context.on_top_of_tv(&context.config.windows.jw_media, JW_MEDIA).await,
+            Step::RaiseSpeaker => context.on_top_of_tv(WindowRole::ZoomSecond).await,
+            Step::RaiseJwMedia => context.on_top_of_tv(WindowRole::JwMedia).await,
             Step::TvScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.tv_scene),
             Step::WebcamScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.webcam_scene),
             Step::SpotlightOwn => Ok(context.own().await?.spotlighted),
@@ -193,15 +174,15 @@ impl Step {
                     .iter()
                     .all(|wanted| people.iter().any(|person| person.id == wanted.id && person.spotlighted)))
             }
-            Step::ZoomWindowToTv => context.on_top_of_tv(context.assignment_pattern(), ZOOM_WINDOW).await,
+            Step::ZoomWindowToTv => context.on_top_of_tv(context.assignment_window()).await,
             Step::UnspotlightAssignees => {
                 let people = context.zoom()?.participants().await?;
                 Ok(!people.iter().any(|person| person.spotlighted && context.is_assignee(person)))
             }
             Step::ZoomWindowBack => {
                 let Some(saved) = context.saved().clone() else { return Ok(true) };
-                let window = context.window(context.assignment_pattern(), ZOOM_WINDOW).await?;
-                Ok(context.platform.windows.placement(&window).await? == saved)
+                let window = context.window(context.assignment_window()).await?;
+                Ok(context.platform.windows.placement(&window).await?.matches(&saved))
             }
             Step::UnspotlightAll => {
                 if !context.zoom()?.in_meeting().await? {
@@ -216,9 +197,35 @@ impl Step {
     }
 }
 
-const SECOND_ZOOM: &str = "segunda ventana de Zoom";
-const ZOOM_WINDOW: &str = "ventana de Zoom";
-const JW_MEDIA: &str = "ventana multimedia de JW Library";
+/// Does something within its time and then waits to see its effect. The error is a message for the
+/// volunteer. When the time is up the action is dropped, so nothing it had left is done later.
+pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
+    timing: &TimingConfig,
+    act: impl Future<Output = Result<()>>,
+    verify: impl Fn() -> V,
+) -> std::result::Result<(), String> {
+    let limit = Duration::from_secs(timing.step_seconds.into());
+    match timeout(limit, act).await {
+        Err(_) => return Err(format!("No hubo respuesta después de {} segundos.", limit.as_secs())),
+        Ok(Err(error)) => return Err(error.to_string()),
+        Ok(Ok(())) => {}
+    }
+
+    let limit = Duration::from_secs(timing.verify_seconds.into());
+    let deadline = Instant::now() + limit;
+    loop {
+        let reason = match timeout(limit, verify()).await {
+            Ok(Ok(true)) => return Ok(()),
+            Ok(Ok(false)) => "Se intentó, pero el cambio no se ve.".to_string(),
+            Ok(Err(error)) => format!("No se pudo comprobar el resultado. {error}"),
+            Err(_) => "No se pudo comprobar el resultado: no hubo respuesta.".to_string(),
+        };
+        if Instant::now() >= deadline {
+            return Err(reason);
+        }
+        sleep(VERIFY_INTERVAL).await;
+    }
+}
 
 impl Context {
     fn zoom(&self) -> Result<&Arc<dyn ZoomController>> {
@@ -229,14 +236,18 @@ impl Context {
         self.zoom_placement.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn assignment_pattern(&self) -> &WindowPattern {
+    fn assignment_window(&self) -> WindowRole {
         match self.config.zoom.assignment_window {
-            ZoomWindow::Main => &self.config.windows.zoom_main,
-            ZoomWindow::Second => &self.config.windows.zoom_second,
+            ZoomWindow::Main => WindowRole::ZoomMain,
+            ZoomWindow::Second => WindowRole::ZoomSecond,
         }
     }
 
-    async fn tv(&self) -> Result<Display> {
+    pub fn guard(&self) -> Result<TimerGuard> {
+        TimerGuard::new(&self.config, self.platform.trial)
+    }
+
+    pub async fn tv(&self) -> Result<Display> {
         let tv = self.config.displays.find_tv(&self.platform.displays.list().await?)?;
         if tv.id == self.config.displays.monitors.timer {
             return Err(other("La pantalla de las teles está configurada igual que la del timer."));
@@ -244,45 +255,54 @@ impl Context {
         Ok(tv)
     }
 
-    async fn window(&self, pattern: &WindowPattern, what: &str) -> Result<WindowRef> {
+    pub async fn window(&self, role: WindowRole) -> Result<WindowRef> {
+        let pattern = self.config.windows.pattern(role);
         if pattern.is_empty() {
-            return Err(not_configured(what));
+            return Err(not_configured(role.label()));
         }
-        self.platform.windows.find(pattern).await?.ok_or_else(|| PlatformError::WindowNotFound(what.into()))
+        self.platform.windows.find(pattern).await?.ok_or_else(|| PlatformError::WindowNotFound(role.label().into()))
     }
 
-    async fn raise_on_tv(&self, pattern: &WindowPattern, what: &str) -> Result<()> {
+    async fn raise_on_tv(&self, role: WindowRole) -> Result<()> {
         let display = self.tv().await?;
-        let window = self.window(pattern, what).await?;
+        let window = self.window(role).await?;
         // Windows stay fixed on the TVs. Raising one that is elsewhere could cover another screen.
         if self.platform.windows.placement(&window).await?.display != display.index {
-            return Err(other(format!("La {what} no está en la pantalla de las teles. Muévela ahí primero.")));
+            return Err(other(format!(
+                "La ventana «{}» ({}) no está en la pantalla de las teles. Muévela ahí primero.",
+                window.title,
+                role.label()
+            )));
         }
-        self.platform.windows.raise(&window).await
+        self.platform.windows.raise(&window, &self.guard()?).await
     }
 
-    async fn on_top_of_tv(&self, pattern: &WindowPattern, what: &str) -> Result<bool> {
-        let window = self.window(pattern, what).await?;
+    pub async fn on_top_of_tv(&self, role: WindowRole) -> Result<bool> {
+        let window = self.window(role).await?;
         let top = self.platform.windows.topmost_on(&self.tv().await?).await?;
         Ok(top.is_some_and(|top| top.id == window.id))
     }
 
     async fn zoom_window_back(&self) -> Result<()> {
         let saved = self.saved().clone();
-        let pattern = self.assignment_pattern();
         if let Some(placement) = saved {
-            let window = self.window(pattern, ZOOM_WINDOW).await?;
-            return self.platform.windows.restore(&window, &placement).await;
+            let window = self.window(self.assignment_window()).await?;
+            return self.platform.windows.restore(&window, &placement, &self.guard()?).await;
         }
-        // Nothing was moved by the app. Only the main window can be out of place on the TVs.
-        if self.config.zoom.assignment_window == ZoomWindow::Main && !pattern.is_empty() {
-            if let Some(window) = self.platform.windows.find(pattern).await? {
-                if self.platform.windows.placement(&window).await?.display == self.tv().await?.index {
-                    return Err(other("La app no sabe dónde estaba la ventana de Zoom. Muévela a mano."));
-                }
+        // Nothing was moved by the app. Only the main window can be out of place on the TVs, and
+        // only where the app can do assignments.
+        let pattern = &self.config.windows.zoom_main;
+        if self.assignment_window() != WindowRole::ZoomMain || pattern.is_empty() || self.platform.zoom.is_none() {
+            return Ok(());
+        }
+        let Some(window) = self.platform.windows.find(pattern).await? else { return Ok(()) };
+        match self.platform.windows.placement(&window).await {
+            Ok(placement) if placement.display == self.tv().await?.index => {
+                Err(other("La app no sabe dónde estaba la ventana de Zoom. Muévela a mano."))
             }
+            Ok(_) | Err(PlatformError::WindowMinimized(_)) => Ok(()),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 
     async fn set_scene(&self, scene: &str, what: &str) -> Result<()> {

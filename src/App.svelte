@@ -9,6 +9,7 @@
   import StatusBar from "./components/StatusBar.svelte";
   import SystemCheck from "./components/SystemCheck.svelte";
   import UpdateNotice from "./components/UpdateNotice.svelte";
+  import WindowTests from "./components/WindowTests.svelte";
   import ZoomTask from "./components/ZoomTask.svelte";
   import { createApp, errorText } from "./lib/app-state.svelte";
 
@@ -63,6 +64,9 @@
         <AssignmentSection {app} {snapshot} />
       </div>
       <ActionLog entries={snapshot.log} />
+      {#if snapshot.trial}
+        <WindowTests {snapshot} />
+      {/if}
       {#if app.simulator}
         <SimulatorPanel {app} simulator={app.simulator} sources={snapshot.sources} />
       {/if}
@@ -83,7 +87,7 @@
   <SystemCheck onclose={() => (checking = false)} />
 {/if}
 {#if configuring}
-  <SettingsDialog onclose={() => (configuring = false)} />
+  <SettingsDialog trial={snapshot?.trial ?? false} onclose={() => (configuring = false)} />
 {/if}
 
 <style>

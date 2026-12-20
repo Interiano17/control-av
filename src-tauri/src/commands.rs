@@ -5,10 +5,12 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::checks::CheckItem;
-use crate::config::Config;
-use crate::machine::runner::{DisplayList, Engine, Snapshot};
+use crate::config::{Config, WindowRole};
+use crate::machine::runner::window_test::WindowTest;
+use crate::machine::runner::{Engine, Snapshot};
 use crate::machine::state::Action;
 use crate::platform::mock::{MockSystem, SimulatorChange, SimulatorState};
+use crate::platform::{Display, WindowInfo};
 
 type EngineState<'a> = State<'a, Arc<Engine>>;
 type Simulator<'a> = State<'a, Arc<MockSystem>>;
@@ -69,8 +71,24 @@ pub async fn list_scenes(engine: EngineState<'_>) -> Result<Vec<String>, String>
 }
 
 #[tauri::command]
-pub async fn list_displays(engine: EngineState<'_>) -> Result<DisplayList, String> {
+pub async fn list_displays(engine: EngineState<'_>) -> Result<Vec<Display>, String> {
     engine.displays().await
+}
+
+#[tauri::command]
+pub async fn list_windows(engine: EngineState<'_>) -> Result<Vec<WindowInfo>, String> {
+    engine.windows().await
+}
+
+/// Only in the trial app.
+#[tauri::command]
+pub async fn test_window(engine: EngineState<'_>, role: WindowRole, test: WindowTest) -> Result<(), String> {
+    engine.test_window(role, test).await
+}
+
+#[tauri::command]
+pub async fn shown_on_tv(engine: EngineState<'_>) -> Result<Option<String>, String> {
+    engine.shown_on_tv().await
 }
 
 #[tauri::command]
@@ -83,10 +101,11 @@ pub fn dismiss_update(engine: EngineState<'_>) {
     engine.dismiss_update();
 }
 
-/// `None` outside development builds, which hides the simulator panel.
+/// `None` outside development builds, or when nothing is simulated. It hides the simulator panel.
 #[tauri::command]
-pub fn get_simulator(simulator: Simulator<'_>) -> Option<SimulatorState> {
-    cfg!(debug_assertions).then(|| simulator.simulator_state())
+pub fn get_simulator(engine: EngineState<'_>, simulator: Simulator<'_>) -> Option<SimulatorState> {
+    let useful = cfg!(debug_assertions) && engine.snapshot().sources.any_simulated();
+    useful.then(|| simulator.simulator_state())
 }
 
 #[tauri::command]

@@ -100,13 +100,31 @@ Para generarla:
 
 No la uses en una reunión hasta haberla probado en una reunión de prueba.
 
+### Configurarla por primera vez
+
+Empieza vacía. En **Configuración**:
+
+1. Elige las pantallas por su posición y escribe cuántas debe haber.
+2. Elige el **programa del timer**. Sin su pantalla y su programa, la app no mueve ninguna ventana. Si el equipo no tiene timer, marca la casilla que lo dice; solo existe en esta versión.
+3. Escribe los datos de OBS, guarda y vuelve a entrar para elegir las escenas.
+4. Abre las ventanas de Zoom y de JW Library, y elígelas de la lista de ventanas abiertas. Si una parte del título cambia cada vez, bórrala.
+5. Usa **Revisar sistema** para ver qué falta.
+
+El panel **Probar ventanas**, abajo en la pantalla principal, pone encima, mueve y regresa una sola ventana. También dice qué ventana ve la app en las teles.
+
 En desarrollo, lo mismo se abre así:
 
 ```sh
 npm run tauri dev -- --features real-equipment
 ```
 
-En Linux, OBS es real y las ventanas siguen simuladas. Necesita OBS 30.2 o posterior, con el servidor WebSocket activado en **Herramientas → Ajustes del servidor WebSocket**.
+En Linux, OBS es real y las ventanas siguen simuladas. En Windows también son reales las pantallas y las ventanas. Necesita OBS 30.2 o posterior, con el servidor WebSocket activado en **Herramientas → Ajustes del servidor WebSocket**.
+
+El código de Windows se puede revisar desde Linux con `mingw-w64` y `rustup target add x86_64-pc-windows-gnu`:
+
+```sh
+cargo clippy --all-targets --target x86_64-pc-windows-gnu --features real-equipment --manifest-path src-tauri/Cargo.toml
+```
 
 Para revisar la conexión con un OBS abierto (cambia de escena y la regresa):
 

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { Display, DisplayConfig, DisplayList } from "../lib/bindings";
+  import type { Display, DisplayConfig } from "../lib/bindings";
 
-  let { list, config = $bindable() }: { list: DisplayList; config: DisplayConfig } = $props();
+  let { displays, config = $bindable() }: { displays: Display[]; config: DisplayConfig } = $props();
 
   const roles = [
     ["tv", "Teles"],
@@ -11,20 +11,20 @@
   ] as const;
 
   const bounds = $derived.by(() => {
-    const left = Math.min(...list.displays.map((display) => display.x));
-    const top = Math.min(...list.displays.map((display) => display.y));
+    const left = Math.min(...displays.map((display) => display.x));
+    const top = Math.min(...displays.map((display) => display.y));
     return {
       left,
       top,
-      width: Math.max(...list.displays.map((display) => display.x + display.width)) - left,
-      height: Math.max(...list.displays.map((display) => display.y + display.height)) - top,
+      width: Math.max(...displays.map((display) => display.x + display.width)) - left,
+      height: Math.max(...displays.map((display) => display.y + display.height)) - top,
     };
   });
   const share = (part: number, whole: number) => `${(100 * part) / whole}%`;
   const size = ({ width, height }: Display) => `${width} × ${height}`;
-  const unplugged = (id: string) => id !== "" && !list.displays.some((display) => display.id === id);
+  const unplugged = (id: string) => id !== "" && !displays.some((display) => display.id === id);
   const uses = (display: Display) =>
-    list.selectable && display.id ? roles.filter(([role]) => config.monitors[role] === display.id) : [];
+    display.id ? roles.filter(([role]) => config.monitors[role] === display.id) : [];
 </script>
 
 <p class="muted">
@@ -32,14 +32,14 @@
   muestra Windows puede ser otro.
 </p>
 
-{#if list.displays.length > 0}
+{#if displays.length > 0}
   <ul
     class="map"
     style:aspect-ratio="{bounds.width} / {bounds.height}"
     style:width="min(100%, {(220 * bounds.width) / bounds.height}px)"
     aria-label="Mapa de pantallas"
   >
-    {#each list.displays as display, index (index)}
+    {#each displays as display, index (index)}
       <li
         style:left={share(display.x - bounds.left, bounds.width)}
         style:top={share(display.y - bounds.top, bounds.height)}
@@ -54,7 +54,7 @@
   <table>
     <thead><tr><th>N.º</th><th>Monitor</th><th>Tamaño</th><th>Posición</th></tr></thead>
     <tbody>
-      {#each list.displays as display, index (index)}
+      {#each displays as display, index (index)}
         <tr>
           <td>{display.index}</td>
           <td>
@@ -69,29 +69,22 @@
   </table>
 {/if}
 
-{#if list.selectable}
-  <div class="grid">
-    {#each roles as [role, label] (role)}
-      <label>
-        {label}
-        <select bind:value={config.monitors[role]}>
-          <option value="">Sin elegir</option>
-          {#if unplugged(config.monitors[role])}
-            <option value={config.monitors[role]}>No conectada (era la {config[role]})</option>
-          {/if}
-          {#each list.displays.filter((display) => display.id) as display (display.id)}
-            <option value={display.id}>{display.index}: {display.name || "Sin nombre"} ({size(display)})</option>
-          {/each}
-        </select>
-      </label>
-    {/each}
-  </div>
-{:else}
-  <p class="note">
-    Estas son las pantallas reales de este equipo, solo para comparar. En esta versión las ventanas y las teles siguen
-    simuladas, así que todavía no se eligen aquí.
-  </p>
-{/if}
+<div class="grid">
+  {#each roles as [role, label] (role)}
+    <label>
+      {label}
+      <select bind:value={config.monitors[role]}>
+        <option value="">Sin elegir</option>
+        {#if unplugged(config.monitors[role])}
+          <option value={config.monitors[role]}>No conectada (era la {config[role]})</option>
+        {/if}
+        {#each displays.filter((display) => display.id) as display (display.id)}
+          <option value={display.id}>{display.index}: {display.name || "Sin nombre"} ({size(display)})</option>
+        {/each}
+      </select>
+    </label>
+  {/each}
+</div>
 
 <style>
   .map {
@@ -151,12 +144,5 @@
     display: grid;
     gap: 4px;
     font-size: 0.95rem;
-  }
-
-  .note {
-    padding: 10px 14px;
-    border-radius: var(--radius);
-    background: var(--warn-bg);
-    color: var(--warn-ink);
   }
 </style>

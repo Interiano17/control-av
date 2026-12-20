@@ -17,6 +17,7 @@ pub struct Config {
     pub displays: DisplayConfig,
     pub obs: ObsConfig,
     pub windows: WindowsConfig,
+    pub timer: TimerConfig,
     pub zoom: ZoomConfig,
     pub shortcuts: ShortcutConfig,
     pub timing: TimingConfig,
@@ -115,7 +116,8 @@ impl Default for ObsConfig {
     }
 }
 
-/// A window matches when it contains every non-empty field.
+/// A window matches when every non-empty field does: the same program, and part of the title and of
+/// the class.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowPattern {
@@ -137,6 +139,47 @@ pub struct WindowsConfig {
     pub zoom_second: WindowPattern,
     pub zoom_participants: WindowPattern,
     pub jw_media: WindowPattern,
+}
+
+/// What each window is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowRole {
+    ZoomMain,
+    ZoomSecond,
+    ZoomParticipants,
+    JwMedia,
+}
+
+impl WindowRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ZoomMain => "ventana principal de Zoom",
+            Self::ZoomSecond => "segunda ventana de Zoom",
+            Self::ZoomParticipants => "panel de participantes de Zoom",
+            Self::JwMedia => "ventana multimedia de JW Library",
+        }
+    }
+}
+
+impl WindowsConfig {
+    pub fn pattern(&self, role: WindowRole) -> &WindowPattern {
+        match role {
+            WindowRole::ZoomMain => &self.zoom_main,
+            WindowRole::ZoomSecond => &self.zoom_second,
+            WindowRole::ZoomParticipants => &self.zoom_participants,
+            WindowRole::JwMedia => &self.jw_media,
+        }
+    }
+}
+
+/// How to recognize the timer, which the app never touches. Its screen is with the others.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct TimerConfig {
+    /// Every window of this program is protected.
+    pub program: String,
+    /// This computer has no timer. Only the trial app accepts it.
+    pub absent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -233,6 +276,7 @@ impl Config {
                 zoom_participants: by_title("Participantes (simulado)"),
                 jw_media: by_title("JW Library multimedia (simulado)"),
             },
+            timer: TimerConfig { program: "Timer (simulado)".into(), absent: false },
             zoom: ZoomConfig { own_name: "Audio y Video".into(), ..Default::default() },
             ..Default::default()
         }
@@ -245,6 +289,7 @@ impl Config {
             displays: from(sources.displays).displays,
             obs: from(sources.obs).obs,
             windows: from(sources.windows).windows,
+            timer: from(sources.windows).timer,
             zoom: from(sources.zoom).zoom,
             ..Default::default()
         }
@@ -257,8 +302,15 @@ impl Config {
             return Err("Los números de pantalla empiezan en 1.".into());
         }
         let ids = &displays.monitors;
+        if self.timer.absent && !(ids.timer.is_empty() && self.timer.program.trim().is_empty()) {
+            return Err(
+                "Dice que este equipo no tiene timer, pero también cuál es. Quita su pantalla y su programa, o desmarca la casilla."
+                    .into(),
+            );
+        }
+        // The numbers only count while nobody has chosen the monitors.
         let same_as_timer = |id: &str, number: u32| match (id, ids.timer.as_str()) {
-            ("", _) | (_, "") => number == displays.timer,
+            ("", "") => number == displays.timer && !self.timer.absent,
             (id, timer) => id == timer,
         };
         if [(&ids.app, displays.app), (&ids.operator, displays.operator), (&ids.tv, displays.tv)]
@@ -281,16 +333,18 @@ impl Config {
     pub fn missing(&self, zoom_by_hand: bool) -> Vec<&'static str> {
         let windows = &self.windows;
         let for_zoom = |empty: bool| empty && !zoom_by_hand;
+        let for_timer = |empty: bool| empty && !self.timer.absent;
         let monitors = &self.displays.monitors;
         [
             (monitors.tv.is_empty(), "pantalla de las teles"),
-            (monitors.timer.is_empty(), "pantalla del timer"),
+            (for_timer(monitors.timer.is_empty()), "pantalla del timer"),
+            (for_timer(self.timer.program.trim().is_empty()), "programa del timer"),
             (self.obs.tv_scene.trim().is_empty(), "escena de las teles en OBS"),
             (self.obs.webcam_scene.trim().is_empty(), "escena de la cámara en OBS"),
-            (for_zoom(windows.zoom_main.is_empty()), "ventana principal de Zoom"),
-            (windows.zoom_second.is_empty(), "segunda ventana de Zoom"),
-            (for_zoom(windows.zoom_participants.is_empty()), "panel de participantes de Zoom"),
-            (windows.jw_media.is_empty(), "ventana multimedia de JW Library"),
+            (for_zoom(windows.zoom_main.is_empty()), WindowRole::ZoomMain.label()),
+            (windows.zoom_second.is_empty(), WindowRole::ZoomSecond.label()),
+            (for_zoom(windows.zoom_participants.is_empty()), WindowRole::ZoomParticipants.label()),
+            (windows.jw_media.is_empty(), WindowRole::JwMedia.label()),
             (for_zoom(self.zoom.own_name.trim().is_empty()), "nombre de esta laptop en Zoom"),
         ]
         .into_iter()
@@ -471,9 +525,30 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_without_timer_cannot_also_have_one() {
+        let mut config = Config::default();
+        // Number 3 is only where the timer is in the congregation.
+        config.displays.tv = config.displays.timer;
+        config.timer.absent = true;
+        assert_eq!(config.check_valid(), Ok(()));
+        config.timer.program = "Timer".into();
+        assert!(config.check_valid().is_err());
+    }
+
+    #[test]
+    fn choosing_the_tvs_first_does_not_depend_on_the_numbers() {
+        let mut config = Config::default();
+        config.displays.tv = config.displays.timer;
+        config.displays.monitors.tv = "teles".into();
+        assert_eq!(config.check_valid(), Ok(()));
+    }
+
+    #[test]
     fn real_defaults_list_what_is_still_unknown() {
-        assert_eq!(Config::default().missing(false).len(), 9);
-        assert_eq!(Config::default().missing(true).len(), 6);
+        assert_eq!(Config::default().missing(false).len(), 10);
+        assert_eq!(Config::default().missing(true).len(), 7);
+        let absent = Config { timer: TimerConfig { absent: true, ..Default::default() }, ..Default::default() };
+        assert_eq!(absent.missing(true).len(), 5);
         assert!(Config::simulated().missing(false).is_empty());
     }
 
@@ -484,5 +559,7 @@ mod tests {
         let config = Config::defaults_for(real_obs);
         assert_eq!(config.windows, Config::simulated().windows);
         assert_eq!((config.obs, config.zoom), (ObsConfig::default(), ZoomConfig::default()));
+        let real = Sources { displays: Source::Real, windows: Source::Real, ..real_obs };
+        assert_eq!(Config::defaults_for(real), Config::default());
     }
 }

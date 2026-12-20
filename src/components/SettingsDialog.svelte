@@ -1,24 +1,22 @@
 <script lang="ts">
   import { errorText } from "../lib/app-state.svelte";
-  import { commands, type Config, type DisplayList } from "../lib/bindings";
+  import { commands, type Config, type Display, type WindowInfo } from "../lib/bindings";
+  import { windowRoles } from "../lib/texts";
   import DisplayMap from "./DisplayMap.svelte";
   import Modal from "./Modal.svelte";
+  import WindowPicker from "./WindowPicker.svelte";
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { trial, onclose }: { trial: boolean; onclose: () => void } = $props();
 
   let config = $state<Config | null>(null);
   let scenes = $state.raw<string[]>([]);
-  let displays = $state.raw<DisplayList | null>(null);
+  let displays = $state.raw<Display[] | null>(null);
   let displayProblem = $state<string | null>(null);
+  let windows = $state.raw<WindowInfo[]>([]);
+  let windowProblem = $state<string | null>(null);
   let problem = $state<string | null>(null);
   let saving = $state(false);
 
-  const windowFields = [
-    ["zoomMain", "Ventana principal de Zoom"],
-    ["zoomSecond", "Segunda ventana de Zoom"],
-    ["zoomParticipants", "Panel de participantes de Zoom"],
-    ["jwMedia", "Ventana multimedia de JW Library"],
-  ] as const;
   const zoomTexts = [
     ["moreMenu", "Menú de cada participante"],
     ["spotlight", "Destacar"],
@@ -41,10 +39,19 @@
     }
   }
 
+  async function readWindows() {
+    windowProblem = null;
+    try {
+      windows = await commands.listWindows();
+    } catch (error) {
+      windowProblem = errorText(error);
+    }
+  }
+
   async function load() {
     try {
       config = await commands.getConfig();
-      await readDisplays();
+      await Promise.all([readDisplays(), readWindows()]);
       scenes = await commands.listScenes();
     } catch (error) {
       problem = errorText(error);
@@ -75,7 +82,7 @@
       <fieldset>
         <legend>Pantallas</legend>
         {#if displayProblem}<p class="problem" role="alert">{displayProblem}</p>{/if}
-        {#if displays}<DisplayMap list={displays} bind:config={config.displays} />{/if}
+        {#if displays}<DisplayMap {displays} bind:config={config.displays} />{/if}
         <div class="grid below">
           <label>
             Cuántas pantallas debe haber
@@ -83,6 +90,28 @@
           </label>
           <button type="button" onclick={readDisplays}>Volver a leer las pantallas</button>
         </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Timer</legend>
+        <p class="muted">
+          La app nunca toca la pantalla ni el programa del timer. Hasta saber cuáles son, no mueve ninguna ventana. La
+          pantalla se elige arriba.
+        </p>
+        <div class="grid">
+          <label>Programa del timer<input bind:value={config.timer.program} /></label>
+          <WindowPicker
+            label="Elegir el programa del timer"
+            {windows}
+            onpick={(pattern) => config && (config.timer.program = pattern.process)}
+          />
+        </div>
+        {#if trial}
+          <label class="check">
+            <input type="checkbox" bind:checked={config.timer.absent} />
+            Este equipo no tiene timer (solo en la versión de pruebas)
+          </label>
+        {/if}
       </fieldset>
 
       <fieldset>
@@ -123,9 +152,19 @@
 
       <fieldset>
         <legend>Cómo reconocer cada ventana</legend>
-        <p class="muted">Basta con llenar uno de los tres datos. Se busca que lo contenga.</p>
-        {#each windowFields as [key, label] (key)}
+        <p class="muted">
+          Abre cada ventana y elígela de la lista. Si una parte del título cambia cada vez, bórrala: basta con una parte
+          del título o de la clase, pero el programa debe ser el mismo. Lo que quede vacío no se revisa.
+        </p>
+        {#if windowProblem}<p class="problem" role="alert">{windowProblem}</p>{/if}
+        <button type="button" onclick={readWindows}>Volver a leer las ventanas</button>
+        {#each windowRoles as [key, label] (key)}
           <p class="window">{label}</p>
+          <WindowPicker
+            label="Elegir: {label}"
+            {windows}
+            onpick={(pattern) => config && (config.windows[key] = { ...pattern })}
+          />
           <div class="grid three">
             <label>Título<input bind:value={config.windows[key].title} /></label>
             <label>Programa<input bind:value={config.windows[key].process} /></label>
@@ -182,6 +221,10 @@
     font-weight: 700;
   }
 
+  .muted {
+    margin-bottom: 8px;
+  }
+
   .grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -194,6 +237,7 @@
   }
 
   .three {
+    margin-top: 6px;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
@@ -201,6 +245,12 @@
     display: grid;
     gap: 4px;
     font-size: 0.95rem;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    margin-top: 10px;
   }
 
   .window {

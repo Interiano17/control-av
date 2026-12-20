@@ -7,7 +7,9 @@ import {
   type Config,
   type Display,
   type MockCommandHandlers,
+  type MockCommandsHandle,
   type Snapshot,
+  type WindowInfo,
 } from "./lib/bindings";
 
 const base: Snapshot = {
@@ -22,6 +24,7 @@ const base: Snapshot = {
   update: null,
   zoomTask: null,
   sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
+  trial: false,
 };
 
 async function open(snapshot: Partial<Snapshot> = {}, handlers: Partial<MockCommandHandlers> = {}) {
@@ -244,6 +247,7 @@ const config: Config = {
   },
   obs: { host: "localhost", port: 4455, password: "", tvScene: "", webcamScene: "" },
   windows: { zoomMain: anyWindow, zoomSecond: anyWindow, zoomParticipants: anyWindow, jwMedia: anyWindow },
+  timer: { program: "", absent: false },
   zoom: {
     ownName: "",
     assignmentWindow: "main",
@@ -261,13 +265,24 @@ const screens: Display[] = [
   { index: 2, id: "b", name: "Tele", x: -1280, y: 100, width: 1280, height: 720, primary: false },
 ];
 
-async function openSettings(selectable: boolean) {
+const openWindows: WindowInfo[] = [
+  {
+    pattern: { title: "JW Library", process: "JWLibrary", className: "Marco" },
+    display: 2,
+    minimized: false,
+    alwaysOnTop: true,
+  },
+  { pattern: { title: "Reloj", process: "timer", className: "" }, display: 1, minimized: false, alwaysOnTop: false },
+];
+
+async function openSettings(snapshot: Partial<Snapshot> = {}) {
   const calls = await open(
-    {},
+    snapshot,
     {
       getConfig: () => structuredClone(config),
       listScenes: () => ["Cámara"],
-      listDisplays: () => ({ displays: screens, selectable }),
+      listDisplays: () => screens,
+      listWindows: () => openWindows,
       saveConfig: () => null,
     },
   );
@@ -276,8 +291,11 @@ async function openSettings(selectable: boolean) {
   return calls;
 }
 
+const savedConfig = (calls: MockCommandsHandle) =>
+  (calls.calls.find((call) => call.command === "saveConfig")?.args as { config: Config }).config;
+
 test("a screen is chosen by its monitor", async () => {
-  const calls = await openSettings(true);
+  const calls = await openSettings();
   const map = within(screen.getByRole("list", { name: "Mapa de pantallas" })).getAllByRole("listitem");
   expect(map.map((item) => item.style.left)).toEqual(["40%", "0%"]);
 
@@ -286,12 +304,49 @@ test("a screen is chosen by its monitor", async () => {
   await fireEvent.change(tv, { target: { value: "b" } });
   expect(map[1]).toHaveTextContent("Teles");
   await fireEvent.click(button("Guardar"));
-  const saved = calls.calls.find((call) => call.command === "saveConfig")?.args as { config: Config };
-  expect(saved.config.displays.monitors.tv).toBe("b");
+  expect(savedConfig(calls).displays.monitors.tv).toBe("b");
 });
 
-test("screens that are only for comparing cannot be chosen", async () => {
-  await openSettings(false);
-  expect(screen.getByText(/solo para comparar/)).toBeInTheDocument();
-  expect(screen.queryByLabelText("Teles")).not.toBeInTheDocument();
+test("a window is chosen from the ones that are open", async () => {
+  const calls = await openSettings();
+  const picker = screen.getByLabelText("Elegir: Ventana multimedia de JW Library");
+  expect(within(picker).getByRole("option", { name: "JW Library (JWLibrary, pantalla 2, siempre encima)" })).toBeVisible();
+  await fireEvent.change(picker, { target: { value: "0" } });
+  // Of the timer only the program matters: all its windows are protected.
+  await fireEvent.change(screen.getByLabelText("Elegir el programa del timer"), { target: { value: "1" } });
+  await fireEvent.click(button("Guardar"));
+  const saved = savedConfig(calls);
+  expect(saved.windows.jwMedia).toEqual(openWindows[0]?.pattern);
+  expect(saved.windows.zoomSecond).toEqual(anyWindow);
+  expect(saved.timer).toEqual({ program: "timer", absent: false });
+});
+
+test("only the trial app accepts a computer without timer", async () => {
+  await openSettings();
+  expect(screen.queryByLabelText(/no tiene timer/)).not.toBeInTheDocument();
+});
+
+test("the trial app can say that there is no timer", async () => {
+  const calls = await openSettings({ trial: true });
+  await fireEvent.click(screen.getByLabelText(/no tiene timer/));
+  await fireEvent.click(button("Guardar"));
+  expect(savedConfig(calls).timer.absent).toBe(true);
+});
+
+test("windows are tested one by one only in the trial app", async () => {
+  await open();
+  expect(screen.queryByText(/Probar ventanas/)).not.toBeInTheDocument();
+});
+
+test("a window test says how it went and what is on the TVs", async () => {
+  const calls = await open(
+    { trial: true },
+    { testWindow: () => Promise.reject("La ventana no responde."), shownOnTv: () => "Bloc de notas" },
+  );
+  await fireEvent.click(screen.getByText(/Probar ventanas/));
+  await fireEvent.change(screen.getByLabelText("Ventana que se prueba"), { target: { value: "zoomSecond" } });
+  await fireEvent.click(button("Mover a las teles"));
+  expect(await screen.findByText("La ventana no responde.")).toBeInTheDocument();
+  expect(await screen.findByText("Bloc de notas")).toBeInTheDocument();
+  expect(calls.calls).toContainEqual({ command: "testWindow", args: { role: "zoomSecond", test: "moveToTv" } });
 });

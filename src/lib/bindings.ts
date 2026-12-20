@@ -18,10 +18,14 @@ export const commands = {
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
-	listDisplays: (options?: InvokeOptions) => __TAURI_INVOKE<DisplayList>("list_displays", undefined, options),
+	listDisplays: (options?: InvokeOptions) => __TAURI_INVOKE<Display[]>("list_displays", undefined, options),
+	listWindows: (options?: InvokeOptions) => __TAURI_INVOKE<WindowInfo[]>("list_windows", undefined, options),
+	/** Only in the trial app. */
+	testWindow: (role: WindowRole, test: WindowTest, options?: InvokeOptions) => __TAURI_INVOKE<null>("test_window", { role, test }, options),
+	shownOnTv: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("shown_on_tv", undefined, options),
 	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 	dismissUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_update", undefined, options),
-	/** `None` outside development builds, which hides the simulator panel. */
+	/** `None` outside development builds, or when nothing is simulated. It hides the simulator panel. */
 	getSimulator: (options?: InvokeOptions) => __TAURI_INVOKE<SimulatorState | null>("get_simulator", undefined, options),
 	changeSimulator: (change: SimulatorChange, options?: InvokeOptions) => __TAURI_INVOKE<null>("change_simulator", { change }, options),
 };
@@ -100,6 +104,7 @@ export type Config = {
 	displays: DisplayConfig,
 	obs: ObsConfig,
 	windows: WindowsConfig,
+	timer: TimerConfig,
 	zoom: ZoomConfig,
 	shortcuts: ShortcutConfig,
 	timing: TimingConfig,
@@ -130,12 +135,6 @@ export type DisplayConfig = {
 	expectedCount: number,
 	/**  Which monitor each one is. The numbers above are only how they were numbered last time. */
 	monitors: MonitorIds,
-};
-
-export type DisplayList = {
-	displays: Display[],
-	/**  `false` when they are only shown to compare, because the app still uses simulated ones. */
-	selectable: boolean,
 };
 
 export type Fault = {
@@ -251,6 +250,8 @@ export type Snapshot = {
 	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
 	zoomTask?: string | null,
 	sources: Sources,
+	/**  This is the trial app, which has some options of its own. */
+	trial: boolean,
 };
 
 /**  Sent after every change, with the whole state. */
@@ -266,6 +267,14 @@ export type Sources = {
 	displays: Source,
 	windows: Source,
 	zoom: Source,
+};
+
+/**  How to recognize the timer, which the app never touches. Its screen is with the others. */
+export type TimerConfig = {
+	/**  Every window of this program is protected. */
+	program: string,
+	/**  This computer has no timer. Only the trial app accepts it. */
+	absent: boolean,
 };
 
 export type TimingConfig = {
@@ -288,12 +297,32 @@ export type UpdateStage = "available" |
 /**  The app is about to close, so every button is off. */
 "installing";
 
-/**  A window matches when it contains every non-empty field. */
+/**  An open window, to choose it in Settings instead of typing how to recognize it. */
+export type WindowInfo = {
+	/**  What will recognize it next time. */
+	pattern: WindowPattern,
+	/**  Number of its screen. */
+	display?: number | null,
+	minimized: boolean,
+	alwaysOnTop: boolean,
+};
+
+/**
+ *  A window matches when every non-empty field does: the same program, and part of the title and of
+ *  the class.
+ */
 export type WindowPattern = {
 	title: string,
 	process: string,
 	className: string,
 };
+
+/**  What each window is for. */
+export type WindowRole = "zoomMain" | "zoomSecond" | "zoomParticipants" | "jwMedia";
+
+export type WindowTest = 
+/**  Above the others, on the screen where it is. */
+"raise" | "moveToTv" | "putBack";
 
 export type WindowsConfig = {
 	zoomMain: WindowPattern,
@@ -356,7 +385,10 @@ export type MockCommandHandlers = {
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
     listScenes: () => string[] | Promise<string[]>,
-    listDisplays: () => DisplayList | Promise<DisplayList>,
+    listDisplays: () => Display[] | Promise<Display[]>,
+    listWindows: () => WindowInfo[] | Promise<WindowInfo[]>,
+    testWindow: (args: { role: WindowRole; test: WindowTest }) => null | Promise<null>,
+    shownOnTv: () => string | null | Promise<string | null>,
     installUpdate: () => null | Promise<null>,
     dismissUpdate: () => void | Promise<void>,
     getSimulator: () => SimulatorState | null | Promise<SimulatorState | null>,
@@ -457,6 +489,9 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "save_config": calls.push({ command: "saveConfig", args }); return mockCommandHandler(mockHandlers.saveConfig, "save_config", args);
             case "list_scenes": calls.push({ command: "listScenes", args }); return mockCommandHandler(mockHandlers.listScenes, "list_scenes", args);
             case "list_displays": calls.push({ command: "listDisplays", args }); return mockCommandHandler(mockHandlers.listDisplays, "list_displays", args);
+            case "list_windows": calls.push({ command: "listWindows", args }); return mockCommandHandler(mockHandlers.listWindows, "list_windows", args);
+            case "test_window": calls.push({ command: "testWindow", args }); return mockCommandHandler(mockHandlers.testWindow, "test_window", args);
+            case "shown_on_tv": calls.push({ command: "shownOnTv", args }); return mockCommandHandler(mockHandlers.shownOnTv, "shown_on_tv", args);
             case "install_update": calls.push({ command: "installUpdate", args }); return mockCommandHandler(mockHandlers.installUpdate, "install_update", args);
             case "dismiss_update": calls.push({ command: "dismissUpdate", args }); return mockCommandHandler(mockHandlers.dismissUpdate, "dismiss_update", args);
             case "get_simulator": calls.push({ command: "getSimulator", args }); return mockCommandHandler(mockHandlers.getSimulator, "get_simulator", args);

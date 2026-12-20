@@ -1,6 +1,7 @@
 //! Owns the state. Runs one sequence at a time and tells the interface about every change.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -14,9 +15,11 @@ use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile};
 use crate::names::{resolve, Candidate, Slot};
-use crate::platform::{Display, Placement, Platform, Sources};
+use crate::platform::desk::Placement;
+use crate::platform::{Display, Platform, Sources, WindowInfo};
 
 mod updates;
+pub mod window_test;
 
 use updates::{PendingUpdate, UpdateOffer, UpdateStage};
 
@@ -64,13 +67,8 @@ pub struct Snapshot {
     /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
     pub zoom_task: Option<String>,
     pub sources: Sources,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-pub struct DisplayList {
-    pub displays: Vec<Display>,
-    /// `false` when they are only shown to compare, because the app still uses simulated ones.
-    pub selectable: bool,
+    /// This is the trial app, which has some options of its own.
+    pub trial: bool,
 }
 
 struct Inner {
@@ -98,6 +96,7 @@ pub struct Engine {
     config_file: ConfigFile,
     assignments: AssignmentsFile,
     zoom_placement: Arc<Mutex<Option<Placement>>>,
+    tested: window_test::Moved,
     inner: Mutex<Inner>,
     emitting: Mutex<()>,
     notify: Box<dyn Fn(Snapshot) + Send + Sync>,
@@ -155,6 +154,7 @@ impl Engine {
             config_file,
             assignments,
             zoom_placement: Arc::default(),
+            tested: Arc::default(),
             inner: Mutex::new(Inner {
                 state: AppState::Idle,
                 running: None,
@@ -199,6 +199,7 @@ impl Engine {
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
             sources: self.platform.sources,
+            trial: self.platform.trial,
         }
     }
 
@@ -401,13 +402,13 @@ impl Engine {
     }
 
     /// The screens to show in Settings.
-    pub async fn displays(&self) -> Result<DisplayList, String> {
-        let (source, selectable) = match &self.platform.displays_preview {
-            Some(preview) => (preview, false),
-            None => (&self.platform.displays, true),
-        };
-        let displays = within(READ_LIMIT, source.list()).await.map_err(|error| error.to_string())?;
-        Ok(DisplayList { displays, selectable })
+    pub async fn displays(&self) -> Result<Vec<Display>, String> {
+        within(READ_LIMIT, self.platform.displays.list()).await.map_err(|error| error.to_string())
+    }
+
+    /// The windows to choose from in Settings.
+    pub async fn windows(&self) -> Result<Vec<WindowInfo>, String> {
+        within(READ_LIMIT, self.platform.windows.list()).await.map_err(|error| error.to_string())
     }
 
     pub async fn save_config(&self, mut config: Config) -> Result<(), String> {
@@ -444,8 +445,11 @@ impl Engine {
 /// A bug inside a step must end as a failed step, never as a frozen app.
 async fn run_guarded(step: Step, context: &Context) -> Result<(), String> {
     let context = context.clone();
-    let task = tokio::spawn(async move { step.run(&context).await });
-    task.await.unwrap_or_else(|_| Err("Ocurrió un error inesperado en la app.".into()))
+    guarded(async move { step.run(&context).await }).await
+}
+
+async fn guarded(work: impl Future<Output = Result<(), String>> + Send + 'static) -> Result<(), String> {
+    tokio::spawn(work).await.unwrap_or_else(|_| Err("Ocurrió un error inesperado en la app.".into()))
 }
 
 #[cfg(test)]

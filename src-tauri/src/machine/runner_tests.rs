@@ -36,6 +36,7 @@ impl Lab {
         let platform = Platform {
             zoom: None,
             sources: Sources { zoom: Source::ByHand, ..Sources::SIMULATED },
+            trial: true,
             ..system.platform()
         };
         let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
@@ -608,4 +609,59 @@ async fn obs_can_go_away_and_come_back() {
     lab.system.simulate(SimulatorChange::ObsConnected { on: true });
     lab.engine.reconnect().await;
     assert!(lab.engine.snapshot().health.obs);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_timer_settings_no_button_moves_a_window() {
+    let mut config = Config::simulated();
+    config.timer.program.clear();
+    for (mode, action) in [(Mode::Idle, Action::PutSpeaker), (Mode::Idle, Action::Restore)] {
+        let lab = Lab::with_config(config.clone());
+        lab.go_to(mode).await;
+        lab.run(action).await;
+        assert!(matches!(lab.state(), AppState::Error { message, .. } if message.contains("timer")));
+        assert!(lab.system.take_changes().is_empty());
+    }
+    let items = Lab::with_config(config).engine.check_system().await;
+    let timer = items.iter().find(|item| item.label == "Timer").unwrap();
+    assert_eq!(timer.status, CheckStatus::Problem);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_notices_that_the_timer_program_is_another_one() {
+    let mut config = Config::simulated();
+    config.timer.program = "Viejo".into();
+    let items = Lab::with_config(config).engine.check_system().await;
+    let timer = items.iter().find(|item| item.label == "Timer").unwrap();
+    assert!(timer.status == CheckStatus::Problem && timer.detail.contains("Viejo"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn windows_can_be_tested_one_by_one_in_the_trial_app() {
+    use crate::config::WindowRole::{JwMedia, ZoomMain};
+    use window_test::WindowTest::{MoveToTv, PutBack, Raise};
+
+    let lab = Lab::with_zoom_by_hand();
+    let before = lab.system.main_zoom_placement();
+    assert!(lab.engine.test_window(ZoomMain, PutBack).await.is_err(), "nothing was moved yet");
+    for test in [MoveToTv, MoveToTv, Raise] {
+        lab.engine.test_window(ZoomMain, test).await.unwrap();
+        assert_eq!(lab.engine.shown_on_tv().await, Ok(Some(ZOOM.into())));
+    }
+    lab.engine.test_window(ZoomMain, PutBack).await.unwrap();
+    assert_eq!(lab.system.main_zoom_placement(), before);
+    lab.engine.test_window(JwMedia, Raise).await.unwrap();
+    lab.assert_normal();
+
+    for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
+        lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
+        assert!(lab.engine.test_window(ZoomMain, MoveToTv).await.is_err());
+        let snapshot = lab.engine.snapshot();
+        assert_eq!((snapshot.state, snapshot.running), (AppState::Idle, None));
+        assert_eq!(snapshot.log[0].level, LogLevel::Error);
+    }
+    lab.system.take_changes();
+    lab.run(Action::PutSpeaker).await;
+    assert!(lab.engine.test_window(JwMedia, Raise).await.is_err(), "it would contradict the state");
+    assert!(Lab::new().engine.test_window(JwMedia, Raise).await.is_err(), "only in the trial app");
 }

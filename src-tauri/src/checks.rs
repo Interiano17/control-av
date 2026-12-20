@@ -7,6 +7,7 @@ use specta::Type;
 
 use crate::config::{Config, WindowPattern};
 use crate::machine::sequences::{own_participant, within};
+use crate::platform::timer_guard::{same_program, TimerGuard};
 use crate::platform::{Display, Platform, PlatformError, Result, Source, ZoomController};
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -107,6 +108,21 @@ async fn check_window(
     Ok(format!("En {place}"))
 }
 
+/// Whether the app knows what it must never touch. Without this it moves no window.
+async fn check_timer(platform: &Platform, config: &Config) -> Result<String> {
+    let guard = TimerGuard::new(config, platform.trial)?;
+    let displays = platform.displays.list().await?;
+    let (Some(screen), Some(program)) = (guard.screen(&displays)?, guard.program()) else {
+        return Ok("Este equipo no tiene timer".into());
+    };
+    if !platform.windows.list().await?.iter().any(|window| same_program(&window.pattern.process, program)) {
+        return Err(PlatformError::Other(format!(
+            "Su pantalla está protegida, pero su programa ({program}) no se ve abierto. Si ya está abierto, elígelo otra vez en Configuración."
+        )));
+    }
+    Ok(format!("La app no lo toca: pantalla {} y programa {program}", screen.index))
+}
+
 fn item(label: &str, source: Source, result: Result<String>) -> CheckItem {
     let (status, detail) = match result {
         Ok(detail) => (CheckStatus::Ok, detail),
@@ -154,6 +170,7 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
     let mut items = vec![
         item("Configuración", Source::Real, settings),
         item("Pantallas", sources.displays, within(LIMIT, check_displays(platform, config)).await),
+        item("Timer", sources.windows, within(LIMIT, check_timer(platform, config)).await),
         item("OBS", sources.obs, within(LIMIT, obs).await),
         item("Escenas de OBS", sources.obs, within(LIMIT, check_scenes(platform, config)).await),
     ];
