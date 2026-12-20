@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::config::{ObsConfig, WindowPattern};
+use crate::config::{ObsConfig, ShortcutConfig, WindowPattern};
 use desk::Placement;
 use mock::MockSystem;
 use timer_guard::TimerGuard;
@@ -19,6 +19,8 @@ pub mod desk;
 pub mod mock;
 #[cfg(feature = "real-equipment")]
 mod obs;
+#[cfg(feature = "real-equipment")]
+pub mod shortcuts;
 pub mod timer_guard;
 #[cfg(all(windows, feature = "real-equipment"))]
 mod windows;
@@ -191,6 +193,14 @@ pub trait Updater: Send + Sync {
     async fn install(&self) -> Result<()>;
 }
 
+/// Keys that press a button of the app from any program.
+pub trait Shortcuts: Send + Sync {
+    /// Says what is wrong with keys that must not be saved.
+    fn check(&self, config: &ShortcutConfig) -> std::result::Result<(), String>;
+    /// Replaces the keys in use. Returns a message for each one that does not work; the rest do.
+    fn apply(&self, config: &ShortcutConfig) -> Vec<String>;
+}
+
 #[derive(Clone)]
 pub struct Platform {
     pub obs: Arc<dyn Obs>,
@@ -200,6 +210,8 @@ pub struct Platform {
     /// say that somebody was spotlighted when nothing happened.
     pub zoom: Option<Arc<dyn ZoomController>>,
     pub updater: Arc<dyn Updater>,
+    /// `None` unless this is the trial app, so the published one never takes keys from other programs.
+    pub shortcuts: Option<Arc<dyn Shortcuts>>,
     pub sources: Sources,
     /// This is the trial app: windows can be tested one by one, and the computer may have no timer.
     pub trial: bool,

@@ -216,6 +216,7 @@ impl Default for ZoomConfig {
     }
 }
 
+/// Keys written like `F1` or `Ctrl+F1`. Empty means no shortcut.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutConfig {

@@ -8,15 +8,23 @@ class AppStore {
   notice = $state<string | null>(null);
 
   async start(): Promise<() => void> {
-    const stop = await events.snapshotChanged.listen(({ payload }) => {
+    const stopSnapshots = await events.snapshotChanged.listen(({ payload }) => {
+      // An action that starts with a shortcut also leaves the old notice behind.
+      if (payload.running && !this.snapshot?.running) this.notice = null;
       this.snapshot = payload;
       if (this.simulator) void this.loadSimulator();
+    });
+    const stopShortcuts = await events.shortcutRejected.listen(({ payload }) => {
+      this.notice = payload;
     });
     const first = await commands.getSnapshot();
     // An event may have arrived while waiting, and it is newer.
     this.snapshot ??= first;
     await this.loadSimulator();
-    return stop;
+    return () => {
+      stopSnapshots();
+      stopShortcuts();
+    };
   }
 
   can = (action: Action): boolean => this.snapshot?.allowed.includes(action) ?? false;

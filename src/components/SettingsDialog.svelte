@@ -173,15 +173,21 @@
         {/each}
       </fieldset>
 
-      <fieldset>
-        <legend>Teclas rápidas</legend>
-        <p class="muted">Se guardan, pero todavía no funcionan.</p>
-        <div class="grid">
-          {#each shortcutFields as [key, label] (key)}
-            <label>{label}<input bind:value={config.shortcuts[key]} /></label>
-          {/each}
-        </div>
-      </fieldset>
+      {#if trial}
+        <fieldset>
+          <legend>Teclas rápidas</legend>
+          <p class="muted">
+            Funcionan aunque estés en otro programa. Por eso, mientras esta app esté abierta, esas teclas dejan de
+            funcionar en los demás programas. Si necesitas alguna, usa una combinación, por ejemplo Ctrl+F1. Lo que
+            quede vacío no tiene tecla.
+          </p>
+          <div class="grid">
+            {#each shortcutFields as [key, label] (key)}
+              <label>{label}<input bind:value={config.shortcuts[key]} /></label>
+            {/each}
+          </div>
+        </fieldset>
+      {/if}
 
       <fieldset>
         <legend>Tiempos, en segundos</legend>

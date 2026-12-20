@@ -294,6 +294,32 @@ async function openSettings(snapshot: Partial<Snapshot> = {}) {
 const savedConfig = (calls: MockCommandsHandle) =>
   (calls.calls.find((call) => call.command === "saveConfig")?.args as { config: Config }).config;
 
+test("a shortcut that cannot be used is explained like a button", async () => {
+  await open();
+  await events.shortcutRejected.emit("\"Mostrar imagen\" no se puede usar en este momento.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("no se puede usar");
+  // The next shortcut that works leaves the notice behind.
+  await events.snapshotChanged.emit({ ...base, running: { label: "Paso", number: 1, total: 2 } });
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  // One that is rejected meanwhile stays until somebody reads it.
+  await events.shortcutRejected.emit("\"Quitar imagen\" no se puede usar en este momento.");
+  await events.snapshotChanged.emit({ ...base, running: { label: "Paso", number: 2, total: 2 } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Quitar imagen");
+});
+
+test("shortcuts are only offered where they work, with what they take away", async () => {
+  const calls = await openSettings({ trial: true });
+  expect(screen.getByText(/dejan de\s+funcionar en los demás programas/)).toBeInTheDocument();
+  await fireEvent.input(screen.getByLabelText("Mostrar imagen"), { target: { value: "Ctrl+F1" } });
+  await fireEvent.click(button("Guardar"));
+  expect(savedConfig(calls).shortcuts.showImage).toBe("Ctrl+F1");
+});
+
+test("the published app does not offer shortcuts", async () => {
+  await openSettings();
+  expect(screen.queryByText("Teclas rápidas")).not.toBeInTheDocument();
+});
+
 test("a screen is chosen by its monitor", async () => {
   const calls = await openSettings();
   const map = within(screen.getByRole("list", { name: "Mapa de pantallas" })).getAllByRole("listitem");

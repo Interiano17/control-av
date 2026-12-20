@@ -235,6 +235,7 @@ impl MockSystem {
             windows: self.clone(),
             zoom: Some(self.clone()),
             updater: self.clone(),
+            shortcuts: None,
             sources: Sources::SIMULATED,
             trial: false,
         }

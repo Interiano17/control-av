@@ -32,6 +32,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	shortcutRejected: makeEvent<ShortcutRejected, ShortcutRejected>("shortcut-rejected"),
 	snapshotChanged: makeEvent<SnapshotChanged, SnapshotChanged>("snapshot-changed"),
 };
 
@@ -202,12 +203,16 @@ export type RunningStep = {
 	total: number,
 };
 
+/**  Keys written like `F1` or `Ctrl+F1`. Empty means no shortcut. */
 export type ShortcutConfig = {
 	showImage: string,
 	hideImage: string,
 	startAssignment: string,
 	endAssignment: string,
 };
+
+/**  A shortcut that could not be used, with the same message its button would give. */
+export type ShortcutRejected = string;
 
 export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
 

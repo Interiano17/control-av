@@ -384,11 +384,29 @@ impl Engine {
         }
     }
 
-    /// Connects when the app opens or the settings change.
+    /// Connects and takes the shortcuts when the app opens or the settings change.
     pub async fn connect(&self) {
         let config = self.config();
+        self.apply_shortcuts(&config);
         let _ = within(READ_LIMIT, self.platform.obs.connect(&config.obs)).await;
         self.refresh().await;
+    }
+
+    fn apply_shortcuts(&self, config: &Config) {
+        let Some(shortcuts) = &self.platform.shortcuts else { return };
+        let problems = shortcuts.apply(&config.shortcuts);
+        if problems.is_empty() {
+            return;
+        }
+        {
+            let mut inner = self.inner();
+            for problem in &problems {
+                inner.add_log(LogLevel::Error, problem);
+            }
+            let warnings: Vec<String> = inner.warning.take().into_iter().chain(problems).collect();
+            inner.warning = Some(warnings.join(" "));
+        }
+        self.emit();
     }
 
     pub async fn check_system(&self) -> Vec<CheckItem> {
@@ -412,6 +430,9 @@ impl Engine {
     }
 
     pub async fn save_config(&self, mut config: Config) -> Result<(), String> {
+        if let Some(shortcuts) = &self.platform.shortcuts {
+            shortcuts.check(&config.shortcuts)?;
+        }
         let displays = within(READ_LIMIT, self.platform.displays.list()).await.unwrap_or_default();
         config.displays.update_numbers(&displays);
         {

@@ -2,6 +2,8 @@ name: Trial app
 
 # Builds "Control AV Pruebas", which controls real equipment. It is not a release: no tag, no
 # signature and no updates. Download it from the page of the run. See docs/releasing.md.
+#
+# It runs no tests: CI already did with the push. Check that CI passed before running this.
 on:
   workflow_dispatch:
 
@@ -9,11 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    uses: ./.github/workflows/ci.yml
-
   build:
-    needs: test
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -23,8 +21,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          cache: npm
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
       - run: npm ci
       - run: npm run tauri build -- --features real-equipment --config src-tauri/tauri.trial.conf.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

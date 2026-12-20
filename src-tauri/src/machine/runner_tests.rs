@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::checks::CheckStatus;
+use crate::config::ShortcutConfig;
 use crate::platform::mock::{Fault, FaultKind, MockSystem, SimulatorChange};
-use crate::platform::Source;
+use crate::platform::{Shortcuts, Source};
 use crate::storage::test_dir;
 
 const JW: &str = "JW Library multimedia (simulado)";
@@ -664,4 +665,55 @@ async fn windows_can_be_tested_one_by_one_in_the_trial_app() {
     lab.run(Action::PutSpeaker).await;
     assert!(lab.engine.test_window(JwMedia, Raise).await.is_err(), "it would contradict the state");
     assert!(Lab::new().engine.test_window(JwMedia, Raise).await.is_err(), "only in the trial app");
+}
+
+/// Keys that were asked for, and one that another program already uses.
+#[derive(Default)]
+struct FakeShortcuts {
+    applied: Mutex<Vec<ShortcutConfig>>,
+}
+
+impl Shortcuts for FakeShortcuts {
+    fn check(&self, config: &ShortcutConfig) -> Result<(), String> {
+        if config.show_image == "mala" {
+            return Err("Esa tecla no es válida.".into());
+        }
+        Ok(())
+    }
+
+    fn apply(&self, config: &ShortcutConfig) -> Vec<String> {
+        self.applied.lock().unwrap().push(config.clone());
+        if config.show_image == "F1" {
+            vec!["La tecla F1 no funciona.".into()]
+        } else {
+            vec![]
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shortcuts_change_when_the_settings_are_saved() {
+    let shortcuts = Arc::new(FakeShortcuts::default());
+    let system = MockSystem::new(Duration::ZERO);
+    let platform = Platform { shortcuts: Some(shortcuts.clone()), ..system.platform() };
+    let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
+
+    // A key that is taken is explained, and the app works the same.
+    engine.connect().await;
+    let snapshot = engine.snapshot();
+    assert!(snapshot.warning.unwrap().contains("F1"));
+    assert!(snapshot.log.iter().any(|entry| entry.level == LogLevel::Error && entry.text.contains("F1")));
+    engine.run(Action::PutSpeaker).await.unwrap();
+    assert_eq!(engine.snapshot().state, AppState::SpeakerOnTv);
+
+    let mut config = engine.config();
+    config.shortcuts.show_image = "mala".into();
+    assert!(engine.save_config(config.clone()).await.is_err());
+    assert_eq!(engine.config().shortcuts.show_image, "F1", "nothing was saved");
+    assert_eq!(shortcuts.applied.lock().unwrap().len(), 1, "the keys in use did not change");
+
+    config.shortcuts.show_image = "F9".into();
+    engine.save_config(config.clone()).await.unwrap();
+    assert_eq!(shortcuts.applied.lock().unwrap().last(), Some(&config.shortcuts));
+    assert_eq!(engine.snapshot().warning, None);
 }

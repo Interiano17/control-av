@@ -87,6 +87,7 @@ La app publicada funciona en modo simulado. El control del equipo real está det
 |---|---|---|
 | Cómo se genera | Con un tag `v*` | A mano, en **Actions** |
 | Controla equipo real | No | Sí, lo que ya está programado |
+| Teclas rápidas | No | Sí, en todo Windows mientras está abierta |
 | Se actualiza sola | Pregunta al abrirse | No. Hay que instalar otra encima |
 | Configuración | Carpeta `com.controlav.app` | Carpeta `com.controlav.app.trial` |
 
@@ -95,8 +96,9 @@ Se pueden tener las dos instaladas a la vez.
 Para generarla:
 
 1. Sube los cambios a `main`.
-2. En GitHub: **Actions → Trial app → Run workflow**.
-3. Al terminar, abre esa ejecución y descarga `control-av-pruebas` en **Artifacts**. Dura 7 días. El repositorio es público, así que cualquier persona con cuenta de GitHub también puede descargarla.
+2. Espera a que **CI** termine **en verde** para ese commit, en la pestaña **Actions**. Trial app no corre las pruebas: si CI falló o no ha terminado, generaría una app con errores.
+3. En GitHub: **Actions → Trial app → Run workflow**. La primera vez tarda más; las siguientes aprovechan lo ya compilado.
+4. Al terminar, abre esa ejecución y descarga `control-av-pruebas` en **Artifacts**. Dura 7 días. El repositorio es público, así que cualquier persona con cuenta de GitHub también puede descargarla.
 
 No la uses en una reunión hasta haberla probado en una reunión de prueba.
 
@@ -108,7 +110,8 @@ Empieza vacía. En **Configuración**:
 2. Elige el **programa del timer**. Sin su pantalla y su programa, la app no mueve ninguna ventana. Si el equipo no tiene timer, marca la casilla que lo dice; solo existe en esta versión.
 3. Escribe los datos de OBS, guarda y vuelve a entrar para elegir las escenas.
 4. Abre las ventanas de Zoom y de JW Library, y elígelas de la lista de ventanas abiertas. Si una parte del título cambia cada vez, bórrala.
-5. Usa **Revisar sistema** para ver qué falta.
+5. Revisa las **teclas rápidas**. Mientras la app esté abierta, esas teclas dejan de funcionar en los demás programas. Deja vacías las que no quieras usar. Sin Ctrl ni Alt solo se aceptan F1 a F24. Evita Ctrl+Alt con números o letras: en un teclado en español equivale a AltGr, y dejarías de poder escribir símbolos como @.
+6. Usa **Revisar sistema** para ver qué falta.
 
 El panel **Probar ventanas**, abajo en la pantalla principal, pone encima, mueve y regresa una sola ventana. También dice qué ventana ve la app en las teles.
 

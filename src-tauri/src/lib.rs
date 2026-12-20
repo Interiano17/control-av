@@ -16,7 +16,7 @@ use tauri::Manager;
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
 use config::Config;
-use events::SnapshotChanged;
+use events::{ShortcutRejected, SnapshotChanged};
 use machine::runner::Engine;
 use platform::mock::MockSystem;
 use updater::GithubUpdater;
@@ -47,7 +47,7 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::get_simulator,
             commands::change_simulator,
         ])
-        .events(collect_events![SnapshotChanged])
+        .events(collect_events![SnapshotChanged, ShortcutRejected])
         .disable_serde_phases()
         .mocks()
 }
@@ -76,6 +76,11 @@ pub fn run() {
             // Published builds update for real. In development everything is simulated.
             if published {
                 platform.updater = Arc::new(GithubUpdater::new(handle.clone()));
+            }
+            #[cfg(feature = "real-equipment")]
+            {
+                app.handle().plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+                platform.shortcuts = Some(Arc::new(platform::shortcuts::GlobalShortcuts::new(handle.clone())));
             }
             let mut engine = Engine::new(platform, &dir, Config::defaults_for(sources), move |snapshot| {
                 let _ = SnapshotChanged(snapshot).emit(&handle);
