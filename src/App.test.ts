@@ -22,6 +22,7 @@ const base: Snapshot = {
   log: [],
   warning: null,
   update: null,
+  zoomTitleProblem: null,
   zoomTask: null,
   sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
   trial: false,
@@ -246,7 +247,14 @@ const config: Config = {
     monitors: { app: "a", operator: "", timer: "", tv: "gone" },
   },
   obs: { host: "localhost", port: 4455, password: "", tvScene: "", webcamScene: "" },
-  windows: { zoomMain: anyWindow, zoomSecond: anyWindow, zoomParticipants: anyWindow, jwMedia: anyWindow },
+  windows: {
+    zoomMain: anyWindow,
+    zoomSecond: anyWindow,
+    zoomParticipants: anyWindow,
+    jwMedia: anyWindow,
+    zoomToolbarClass: "Barra",
+    zoomSecondTitle: "Reunión - Teles",
+  },
   timer: { program: "", absent: false },
   zoom: {
     ownName: "",
@@ -345,6 +353,27 @@ test("a window is chosen from the ones that are open", async () => {
   expect(saved.windows.jwMedia).toEqual(openWindows[0]?.pattern);
   expect(saved.windows.zoomSecond).toEqual(anyWindow);
   expect(saved.timer).toEqual({ program: "timer", absent: false });
+});
+
+test("the second Zoom window keeps its title when another one is chosen", async () => {
+  const calls = await openSettings();
+  await fireEvent.change(screen.getByLabelText("Elegir: Segunda ventana de Zoom"), { target: { value: "0" } });
+  const title = screen.getByLabelText("Título que le pone la app");
+  expect(title).toHaveValue("Reunión - Teles");
+  await fireEvent.input(title, { target: { value: "Otro título" } });
+  await fireEvent.click(button("Guardar"));
+  const { windows } = savedConfig(calls);
+  expect(windows.zoomSecondTitle).toBe("Otro título");
+  expect(windows.zoomSecond.className).toBe("Marco");
+  expect(windows.zoomToolbarClass).toBe("Barra");
+});
+
+test("a Zoom window without its title is shown in red until it is solved", async () => {
+  await open({ zoomTitleProblem: "La ventana no responde." });
+  expect(screen.getByRole("alert")).toHaveTextContent("segunda ventana de Zoom. La ventana no responde.");
+  expect(button("Poner discursante en las teles")).toBeEnabled();
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
 });
 
 test("only the trial app accepts a computer without timer", async () => {

@@ -11,6 +11,7 @@ use specta::Type;
 
 use super::sequences::{steps, within, Context, Step};
 use super::state::{Action, AppState, Mode};
+use super::zoom_windows;
 use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile};
@@ -63,6 +64,8 @@ pub struct Snapshot {
     /// Newest first.
     pub log: Vec<LogEntry>,
     pub warning: Option<String>,
+    /// Why the second Zoom window does not have its title. Gone as soon as it is solved.
+    pub zoom_title_problem: Option<String>,
     pub update: Option<UpdateOffer>,
     /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
     pub zoom_task: Option<String>,
@@ -85,6 +88,7 @@ struct Inner {
     next_log_id: u32,
     config: Config,
     warning: Option<String>,
+    zoom_title_problem: Option<String>,
     update: Option<PendingUpdate>,
     zoom_by_hand: bool,
     zoom_task: Option<String>,
@@ -97,6 +101,8 @@ pub struct Engine {
     assignments: AssignmentsFile,
     zoom_placement: Arc<Mutex<Option<Placement>>>,
     tested: window_test::Moved,
+    /// Held while the second Zoom window gets its title.
+    naming: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
     emitting: Mutex<()>,
     notify: Box<dyn Fn(Snapshot) + Send + Sync>,
@@ -155,6 +161,7 @@ impl Engine {
             assignments,
             zoom_placement: Arc::default(),
             tested: Arc::default(),
+            naming: tokio::sync::Mutex::default(),
             inner: Mutex::new(Inner {
                 state: AppState::Idle,
                 running: None,
@@ -168,6 +175,7 @@ impl Engine {
                 next_log_id: 0,
                 config,
                 warning,
+                zoom_title_problem: None,
                 update: None,
                 zoom_by_hand,
                 zoom_task: None,
@@ -196,6 +204,7 @@ impl Engine {
             health: inner.health,
             log: inner.log.iter().cloned().collect(),
             warning: inner.warning.clone(),
+            zoom_title_problem: inner.zoom_title_problem.clone(),
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
             sources: self.platform.sources,
@@ -329,7 +338,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Reads connections and cameras. Called on a timer; never changes anything outside the app.
+    /// Reads connections and cameras. Called on a timer; the only thing it changes outside the app is
+    /// the title of the second Zoom window.
     pub async fn refresh(&self) {
         let (config, names, preparing) = {
             let inner = self.inner();
@@ -366,7 +376,45 @@ impl Engine {
         if changed {
             self.emit();
         }
+        self.name_second_zoom_window().await;
         self.refresh_update().await;
+    }
+
+    /// Never during a sequence. Each change is noted, and a problem only once while it lasts.
+    async fn name_second_zoom_window(&self) {
+        let Ok(_naming) = self.naming.try_lock() else { return };
+        let config = {
+            let inner = self.inner();
+            if inner.busy() {
+                return;
+            }
+            inner.config.clone()
+        };
+        let result = zoom_windows::name_second_window(&self.platform, &config).await;
+        let changed = {
+            let mut inner = self.inner();
+            if let Ok(Some(before)) = &result {
+                let title = config.windows.zoom_second_title.trim();
+                inner.add_log(
+                    LogLevel::Ok,
+                    format!("La segunda ventana de Zoom se llamaba «{before}» y ahora «{title}»"),
+                );
+            }
+            let renamed = matches!(result, Ok(Some(_)));
+            let problem = result.err();
+            let other = inner.zoom_title_problem != problem;
+            if let Some(problem) = problem.as_ref().filter(|_| other) {
+                inner.add_log(
+                    LogLevel::Error,
+                    format!("Falló: poner el título a la segunda ventana de Zoom. {problem}"),
+                );
+            }
+            inner.zoom_title_problem = problem;
+            renamed || other
+        };
+        if changed {
+            self.emit();
+        }
     }
 
     /// Called on a timer, so OBS can be opened after the app or closed and opened again. Never
@@ -410,6 +458,8 @@ impl Engine {
     }
 
     pub async fn check_system(&self) -> Vec<CheckItem> {
+        // If the app has just opened, the window may still have its old title.
+        self.name_second_zoom_window().await;
         let items = checks::check_system(&self.platform, &self.config()).await;
         self.refresh().await;
         items

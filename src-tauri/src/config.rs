@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
-use crate::platform::mock::simulated_display_id;
+use crate::platform::mock::{simulated_display_id, SIMULATED_MEETING_CLASS, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM};
 use crate::platform::{Display, PlatformError, Source, Sources};
 use crate::storage::{self, Loaded};
 
@@ -124,6 +124,17 @@ pub struct WindowPattern {
     pub title: String,
     pub process: String,
     pub class_name: String,
+    /// Tells apart two windows that are otherwise equal. `WindowsConfig::pattern` fills it.
+    #[serde(skip)]
+    pub owns: Option<Owns>,
+}
+
+/// Whether a window owns another one of this exact class, even a hidden one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owns {
+    pub class_name: String,
+    /// `false` looks for the window that does not own it.
+    pub expected: bool,
 }
 
 impl WindowPattern {
@@ -132,13 +143,30 @@ impl WindowPattern {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowsConfig {
     pub zoom_main: WindowPattern,
     pub zoom_second: WindowPattern,
     pub zoom_participants: WindowPattern,
     pub jw_media: WindowPattern,
+    /// Both meeting windows look the same, but only the main one owns the toolbar, which has this class.
+    pub zoom_toolbar_class: String,
+    /// Title that the app gives to the second window, so OBS can tell it from the main one.
+    pub zoom_second_title: String,
+}
+
+impl Default for WindowsConfig {
+    fn default() -> Self {
+        Self {
+            zoom_main: WindowPattern::default(),
+            zoom_second: WindowPattern::default(),
+            zoom_participants: WindowPattern::default(),
+            jw_media: WindowPattern::default(),
+            zoom_toolbar_class: "ZPToolBarParentWndClass".into(),
+            zoom_second_title: "Zoom Reunión - Teles".into(),
+        }
+    }
 }
 
 /// What each window is for.
@@ -163,12 +191,24 @@ impl WindowRole {
 }
 
 impl WindowsConfig {
-    pub fn pattern(&self, role: WindowRole) -> &WindowPattern {
+    pub fn pattern(&self, role: WindowRole) -> WindowPattern {
+        let toolbar = self.zoom_toolbar_class.trim();
+        let meeting = |window: &WindowPattern, expected| {
+            let mut window = window.clone();
+            if !toolbar.is_empty() {
+                window.owns = Some(Owns { class_name: toolbar.into(), expected });
+                // The app changes a title, so whichever was chosen says nothing about which window it is.
+                if !window.class_name.trim().is_empty() {
+                    window.title.clear();
+                }
+            }
+            window
+        };
         match role {
-            WindowRole::ZoomMain => &self.zoom_main,
-            WindowRole::ZoomSecond => &self.zoom_second,
-            WindowRole::ZoomParticipants => &self.zoom_participants,
-            WindowRole::JwMedia => &self.jw_media,
+            WindowRole::ZoomMain => meeting(&self.zoom_main, true),
+            WindowRole::ZoomSecond => meeting(&self.zoom_second, false),
+            WindowRole::ZoomParticipants => self.zoom_participants.clone(),
+            WindowRole::JwMedia => self.jw_media.clone(),
         }
     }
 }
@@ -256,6 +296,11 @@ impl Config {
     /// Values that match the simulated system in `platform::mock`.
     pub fn simulated() -> Self {
         let by_title = |title: &str| WindowPattern { title: title.into(), ..Default::default() };
+        let meeting = |title: &str| WindowPattern {
+            process: SIMULATED_ZOOM.into(),
+            class_name: SIMULATED_MEETING_CLASS.into(),
+            ..by_title(title)
+        };
         Self {
             displays: DisplayConfig {
                 monitors: MonitorIds {
@@ -272,10 +317,12 @@ impl Config {
                 ..Default::default()
             },
             windows: WindowsConfig {
-                zoom_main: by_title("Zoom principal (simulado)"),
-                zoom_second: by_title("Zoom segunda (simulado)"),
+                zoom_main: meeting("Zoom principal (simulado)"),
+                zoom_second: meeting("Zoom segunda (simulado)"),
                 zoom_participants: by_title("Participantes (simulado)"),
                 jw_media: by_title("JW Library multimedia (simulado)"),
+                zoom_toolbar_class: SIMULATED_TOOLBAR_CLASS.into(),
+                zoom_second_title: "Zoom segunda (simulado) - Teles".into(),
             },
             timer: TimerConfig { program: "Timer (simulado)".into(), absent: false },
             zoom: ZoomConfig { own_name: "Audio y Video".into(), ..Default::default() },
@@ -330,7 +377,8 @@ impl Config {
     }
 
     /// Settings still empty, in words the volunteer can read. With Zoom by hand, the ones that
-    /// only serve to control it are not needed.
+    /// only serve to control it are not needed. The main window is: without it nobody knows which one
+    /// is the second.
     pub fn missing(&self, zoom_by_hand: bool) -> Vec<&'static str> {
         let windows = &self.windows;
         let for_zoom = |empty: bool| empty && !zoom_by_hand;
@@ -342,8 +390,10 @@ impl Config {
             (for_timer(self.timer.program.trim().is_empty()), "programa del timer"),
             (self.obs.tv_scene.trim().is_empty(), "escena de las teles en OBS"),
             (self.obs.webcam_scene.trim().is_empty(), "escena de la cámara en OBS"),
-            (for_zoom(windows.zoom_main.is_empty()), WindowRole::ZoomMain.label()),
+            (windows.zoom_main.is_empty(), WindowRole::ZoomMain.label()),
             (windows.zoom_second.is_empty(), WindowRole::ZoomSecond.label()),
+            (windows.zoom_toolbar_class.trim().is_empty(), "clase de la barra de herramientas de Zoom"),
+            (windows.zoom_second_title.trim().is_empty(), "título para la segunda ventana de Zoom"),
             (for_zoom(windows.zoom_participants.is_empty()), WindowRole::ZoomParticipants.label()),
             (windows.jw_media.is_empty(), WindowRole::JwMedia.label()),
             (for_zoom(self.zoom.own_name.trim().is_empty()), "nombre de esta laptop en Zoom"),
@@ -545,11 +595,32 @@ mod tests {
     }
 
     #[test]
+    fn both_zoom_windows_are_chosen_the_same_way_and_told_apart_by_the_toolbar() {
+        let chosen =
+            WindowPattern {
+                title: "Reunión".into(), process: "Zoom".into(), class_name: "Meeting".into(), owns: None
+            };
+        let mut windows =
+            WindowsConfig { zoom_main: chosen.clone(), zoom_second: chosen.clone(), ..Default::default() };
+        let (main, second) = (windows.pattern(WindowRole::ZoomMain), windows.pattern(WindowRole::ZoomSecond));
+        let by_toolbar = |expected| WindowPattern {
+            title: String::new(),
+            owns: Some(Owns { class_name: "ZPToolBarParentWndClass".into(), expected }),
+            ..chosen.clone()
+        };
+        assert_eq!((&main, &second), (&by_toolbar(true), &by_toolbar(false)));
+        assert!(!serde_json::to_string(&main).unwrap().contains("owns"));
+
+        windows.zoom_toolbar_class = " ".into();
+        assert_eq!(windows.pattern(WindowRole::ZoomMain), chosen);
+    }
+
+    #[test]
     fn real_defaults_list_what_is_still_unknown() {
         assert_eq!(Config::default().missing(false).len(), 10);
-        assert_eq!(Config::default().missing(true).len(), 7);
+        assert_eq!(Config::default().missing(true).len(), 8);
         let absent = Config { timer: TimerConfig { absent: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(absent.missing(true).len(), 5);
+        assert_eq!(absent.missing(true).len(), 6);
         assert!(Config::simulated().missing(false).is_empty());
     }
 

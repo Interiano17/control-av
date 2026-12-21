@@ -260,7 +260,7 @@ impl Context {
         if pattern.is_empty() {
             return Err(not_configured(role.label()));
         }
-        self.platform.windows.find(pattern).await?.ok_or_else(|| PlatformError::WindowNotFound(role.label().into()))
+        self.platform.windows.find(&pattern).await?.ok_or_else(|| PlatformError::WindowNotFound(role.label().into()))
     }
 
     async fn raise_on_tv(&self, role: WindowRole) -> Result<()> {
@@ -291,11 +291,11 @@ impl Context {
         }
         // Nothing was moved by the app. Only the main window can be out of place on the TVs, and
         // only where the app can do assignments.
-        let pattern = &self.config.windows.zoom_main;
+        let pattern = self.config.windows.pattern(WindowRole::ZoomMain);
         if self.assignment_window() != WindowRole::ZoomMain || pattern.is_empty() || self.platform.zoom.is_none() {
             return Ok(());
         }
-        let Some(window) = self.platform.windows.find(pattern).await? else { return Ok(()) };
+        let Some(window) = self.platform.windows.find(&pattern).await? else { return Ok(()) };
         match self.platform.windows.placement(&window).await {
             Ok(placement) if placement.display == self.tv().await?.index => {
                 Err(other("La app no sabe dónde estaba la ventana de Zoom. Muévela a mano."))

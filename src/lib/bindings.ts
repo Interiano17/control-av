@@ -214,7 +214,7 @@ export type ShortcutConfig = {
 /**  A shortcut that could not be used, with the same message its button would give. */
 export type ShortcutRejected = string;
 
-export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
+export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
 
 /**  What the simulator panel shows. */
 export type SimulatorState = {
@@ -222,6 +222,7 @@ export type SimulatorState = {
 	inMeeting: boolean,
 	tvConnected: boolean,
 	jwOpen: boolean,
+	secondWindowOpen: boolean,
 	scene: string,
 	onTv: string,
 	participants: Participant[],
@@ -251,6 +252,8 @@ export type Snapshot = {
 	/**  Newest first. */
 	log: LogEntry[],
 	warning?: string | null,
+	/**  Why the second Zoom window does not have its title. Gone as soon as it is solved. */
+	zoomTitleProblem?: string | null,
 	update?: UpdateOffer | null,
 	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
 	zoomTask?: string | null,
@@ -334,6 +337,10 @@ export type WindowsConfig = {
 	zoomSecond: WindowPattern,
 	zoomParticipants: WindowPattern,
 	jwMedia: WindowPattern,
+	/**  Both meeting windows look the same, but only the main one owns the toolbar, which has this class. */
+	zoomToolbarClass: string,
+	/**  Title that the app gives to the second window, so OBS can tell it from the main one. */
+	zoomSecondTitle: string,
 };
 
 export type ZoomConfig = {

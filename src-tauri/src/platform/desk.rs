@@ -129,12 +129,13 @@ impl Placement {
 
 impl WindowPattern {
     /// The program must be the same one. For the title and the class, a part is enough.
-    fn matches(&self, window: &OpenWindow) -> bool {
+    fn matches(&self, window: &OpenWindow, desk: &Desk) -> bool {
         let has = |text: &str, part: &str| text.to_lowercase().contains(&part.trim().to_lowercase());
         !self.is_empty()
             && has(&window.title, &self.title)
             && has(&window.class_name, &self.class_name)
             && (self.process.trim().is_empty() || same_program(&window.program, &self.process))
+            && self.owns.as_ref().is_none_or(|owns| desk.owns(window.id, &owns.class_name) == owns.expected)
     }
 
     fn of(window: &OpenWindow) -> Self {
@@ -144,6 +145,7 @@ impl WindowPattern {
             title: window.title.clone(),
             process: window.program.clone(),
             class_name: if changes { String::new() } else { window.class_name.clone() },
+            owns: None,
         }
     }
 }
@@ -154,6 +156,8 @@ pub struct Desk {
     pub displays: Vec<Display>,
     /// Front to back.
     pub windows: Vec<OpenWindow>,
+    /// Owner and class of every window that has an owner, even the hidden ones.
+    pub owned: Vec<(u64, String)>,
 }
 
 impl Desk {
@@ -162,6 +166,10 @@ impl Desk {
             .iter()
             .find(|open| open.id == window.id)
             .ok_or_else(|| PlatformError::WindowNotFound(window.title.clone()))
+    }
+
+    fn owns(&self, window: u64, class_name: &str) -> bool {
+        self.owned.iter().any(|(owner, owned)| *owner == window && owned.eq_ignore_ascii_case(class_name))
     }
 
     /// Screen where most of an area is.
@@ -185,17 +193,13 @@ impl Desk {
 
     /// Never picks one of several.
     pub fn find(&self, pattern: &WindowPattern) -> Result<Option<WindowRef>> {
-        let found: Vec<_> = self.windows.iter().filter(|window| !window.own && pattern.matches(window)).collect();
+        let found: Vec<_> = self.windows.iter().filter(|window| !window.own && pattern.matches(window, self)).collect();
         match found.as_slice() {
             [] => Ok(None),
             [window] => Ok(Some(WindowRef::from(*window))),
             several => {
                 let titles: Vec<_> = several.iter().map(|window| format!("«{}»", window.title)).collect();
-                Err(PlatformError::Other(format!(
-                    "Hay {} ventanas que coinciden: {}. Cierra la que sobra, o cambia en Configuración cómo reconocerla.",
-                    several.len(),
-                    titles.join(", ")
-                )))
+                Err(PlatformError::SeveralWindows { count: several.len(), titles: titles.join(", ") })
             }
         }
     }
@@ -308,6 +312,7 @@ pub trait Hands {
     fn maximize(&mut self, id: u64) -> Result<()>;
     /// Exactly here, borders included.
     fn set_frame(&mut self, id: u64, frame: Area) -> Result<()>;
+    fn set_title(&mut self, id: u64, title: &str) -> Result<()>;
 }
 
 /// The only way to change a window. The guard goes last, right before the change.
@@ -363,6 +368,11 @@ fn release_others<H: Hands>(hands: &mut H, guard: &TimerGuard, kept: &Kept, show
         }
     }
     Ok(())
+}
+
+/// Changes the title and nothing else.
+pub fn rename<H: Hands>(hands: &mut H, guard: &TimerGuard, window: &WindowRef, title: &str) -> Result<()> {
+    change(hands, guard, window, None, |hands| hands.set_title(window.id, title))
 }
 
 /// Moves a window to a screen, maximized and on top.

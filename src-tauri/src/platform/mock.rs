@@ -57,6 +57,7 @@ pub struct SimulatorState {
     pub in_meeting: bool,
     pub tv_connected: bool,
     pub jw_open: bool,
+    pub second_window_open: bool,
     pub scene: String,
     pub on_tv: String,
     pub participants: Vec<Participant>,
@@ -70,6 +71,7 @@ pub enum SimulatorChange {
     InMeeting { on: bool },
     TvConnected { on: bool },
     JwOpen { on: bool },
+    SecondWindowOpen { on: bool },
     Camera { id: String, on: bool },
     Fault { fault: Option<Fault> },
 }
@@ -81,11 +83,26 @@ pub struct MockSystem {
 
 const TV: u32 = 4;
 const JW_WINDOW: u64 = 1;
+const SECOND_WINDOW: u64 = 2;
+const MAIN_WINDOW: u64 = 3;
+pub const SIMULATED_ZOOM: &str = "Zoom (simulado)";
+/// The same one for both meeting windows, as in the real Zoom.
+pub const SIMULATED_MEETING_CLASS: &str = "ReunionSimulada";
+/// Only the main window owns one of these.
+pub const SIMULATED_TOOLBAR_CLASS: &str = "BarraSimulada";
 /// Border of a maximized window that falls on the next screen.
 const OVERHANG: i32 = 8;
 
 fn jw_window() -> OpenWindow {
     full_screen(JW_WINDOW, "JW Library multimedia (simulado)", "JW Library (simulado)", TV)
+}
+
+fn second_window() -> OpenWindow {
+    meeting(full_screen(SECOND_WINDOW, "Zoom segunda (simulado)", SIMULATED_ZOOM, TV))
+}
+
+fn meeting(window: OpenWindow) -> OpenWindow {
+    OpenWindow { class_name: SIMULATED_MEETING_CLASS.into(), ..window }
 }
 
 pub fn simulated_display_id(index: u32) -> String {
@@ -175,6 +192,12 @@ impl Hands for Desk {
         (window.maximized, window.minimized) = (false, false);
         Ok(())
     }
+
+    fn set_title(&mut self, id: u64, title: &str) -> Result<()> {
+        let index = self.position(id)?;
+        self.windows[index].title = title.into();
+        Ok(())
+    }
 }
 
 impl Desk {
@@ -194,7 +217,6 @@ impl MockSystem {
             video_on,
             spotlighted: false,
         };
-        const ZOOM: &str = "Zoom (simulado)";
         let on = |index: u32, x: i32| Area { x: display(index).x + x, y: 80, width: 900, height: 700 };
         Arc::new(Self {
             delay,
@@ -206,11 +228,12 @@ impl MockSystem {
                     displays: (1..=4).map(display).collect(),
                     windows: vec![
                         jw_window(),
-                        full_screen(2, "Zoom segunda (simulado)", ZOOM, TV),
-                        floating(3, "Zoom principal (simulado)", ZOOM, on(1, 40)),
-                        floating(4, "Participantes (simulado)", ZOOM, on(2, 900)),
+                        second_window(),
+                        meeting(floating(MAIN_WINDOW, "Zoom principal (simulado)", SIMULATED_ZOOM, on(1, 40))),
+                        floating(4, "Participantes (simulado)", SIMULATED_ZOOM, on(2, 900)),
                         full_screen(5, "Timer (simulado)", "Timer (simulado)", 3),
                     ],
+                    owned: vec![(MAIN_WINDOW, SIMULATED_TOOLBAR_CLASS.into())],
                 },
                 kept: Kept::default(),
                 in_meeting: true,
@@ -283,6 +306,7 @@ impl MockSystem {
             in_meeting: world.in_meeting,
             tv_connected: world.desk.displays.iter().any(|display| display.index == TV),
             jw_open: world.desk.windows.iter().any(|window| window.id == JW_WINDOW),
+            second_window_open: world.desk.windows.iter().any(|window| window.id == SECOND_WINDOW),
             scene: world.scene.clone(),
             on_tv: world.desk.shown_on(display(TV).area()).map_or_else(|| "Nada".into(), |window| window.title.clone()),
             participants: world.participants.clone(),
@@ -305,6 +329,13 @@ impl MockSystem {
                 world.desk.windows.retain(|window| window.id != JW_WINDOW);
                 if on {
                     world.desk.windows.insert(0, jw_window());
+                }
+            }
+            SimulatorChange::SecondWindowOpen { on } => {
+                world.desk.windows.retain(|window| window.id != SECOND_WINDOW);
+                if on {
+                    // With its first title, like the real one, and behind JW Library.
+                    world.desk.windows.push(second_window());
                 }
             }
             SimulatorChange::Camera { id, on } => {
@@ -331,7 +362,7 @@ impl MockSystem {
     #[cfg(test)]
     pub fn main_zoom_placement(&self) -> Placement {
         let world = self.world();
-        world.desk.placement(&WindowRef { id: 3, title: String::new() }, &world.kept).unwrap()
+        world.desk.placement(&WindowRef { id: MAIN_WINDOW, title: String::new() }, &world.kept).unwrap()
     }
 }
 
@@ -455,6 +486,15 @@ impl WindowManager for MockSystem {
         let from = self.placement(window).await?.display;
         self.change("restore", vec![from, placement.display], |world| {
             desk::restore(&mut world.desk, guard, &world.kept, window, placement)
+        })
+        .await
+    }
+
+    async fn rename(&self, window: &WindowRef, title: &str, guard: &TimerGuard) -> Result<()> {
+        // A minimized window is on no screen, and its title can still change.
+        let touched = self.placement(window).await.ok().map(|placement| placement.display);
+        self.change("rename", touched.into_iter().collect(), |world| {
+            desk::rename(&mut world.desk, guard, window, title)
         })
         .await
     }

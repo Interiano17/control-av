@@ -49,6 +49,12 @@
       <div class="notice" role="status">{snapshot.warning}</div>
     {/if}
 
+    {#if snapshot?.zoomTitleProblem}
+      <div class="notice bad" role="alert">
+        No se pudo poner el título a la segunda ventana de Zoom. {snapshot.zoomTitleProblem}
+      </div>
+    {/if}
+
     {#if snapshot}
       {#if snapshot.update}
         <UpdateNotice {app} update={snapshot.update} />

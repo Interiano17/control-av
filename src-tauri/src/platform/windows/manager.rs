@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use ::windows::core::{Owned, BOOL, PWSTR};
+use ::windows::core::{Owned, BOOL, HSTRING, PWSTR};
 use ::windows::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_WINDOW_HANDLE, HWND, LPARAM, RECT, WIN32_ERROR, WPARAM,
 };
@@ -21,7 +21,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, SetWindowPlacement, SetWindowPos, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER,
     HWND_NOTOPMOST, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WINDOW_EX_STYLE,
-    WM_NULL, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WM_NULL, WM_SETTEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use async_trait::async_trait;
 
@@ -95,6 +95,11 @@ impl WindowManager for WindowsManager {
         let (window, placement, guard) = (window.clone(), placement.clone(), guard.clone());
         self.change(move |hands, kept| desk::restore(hands, &guard, kept, &window, &placement)).await
     }
+
+    async fn rename(&self, window: &WindowRef, title: &str, guard: &TimerGuard) -> Result<()> {
+        let (window, title, guard) = (window.clone(), title.to_string(), guard.clone());
+        self.change(move |hands, _| desk::rename(hands, &guard, &window, &title)).await
+    }
 }
 
 fn handle(id: u64) -> HWND {
@@ -113,10 +118,12 @@ fn read_desk(own_process: u32) -> Result<Desk> {
     // SAFETY: the callback only receives the vector, and only during this call.
     unsafe { EnumWindows(Some(collect), LPARAM(&raw mut found as isize)) }
         .map_err(|_| PlatformError::Other("Windows no dijo qué ventanas hay.".into()))?;
+    // Before leaving out the hidden ones: the toolbar of Zoom may be one of them.
+    let owned = found.iter().filter_map(|window| Some((owner_of(*window)?, class_of(*window)))).collect();
     let mut programs = HashMap::new();
     // One that was closed just now has no information and is left out.
     let windows = found.into_iter().filter_map(|window| read_window(window, own_process, &mut programs)).collect();
-    Ok(Desk { displays, windows })
+    Ok(Desk { displays, windows, owned })
 }
 
 unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
@@ -137,9 +144,7 @@ fn read_window(window: HWND, own_process: u32, programs: &mut HashMap<u32, Strin
         GetWindowRect(window, &mut frame).ok()?;
         let mut title = [0; 512];
         InternalGetWindowText(window, &mut title);
-        let mut class_name = [0; 256];
-        GetClassNameW(window, &mut class_name);
-        let class_name = text(&class_name);
+        let class_name = class_of(window);
         let style = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
         let process = process_of(window);
         // The frame of a Store app belongs to Windows. Without the app inside, nobody knows whose it is.
@@ -152,7 +157,7 @@ fn read_window(window: HWND, own_process: u32, programs: &mut HashMap<u32, Strin
             title: text(&title),
             program,
             class_name,
-            owner: GetWindow(window, GW_OWNER).map_or(0, id),
+            owner: owner_of(window).unwrap_or(0),
             root: id(GetAncestor(window, GA_ROOTOWNER)),
             frame: area(frame),
             bounds: area(attribute(window, DWMWA_EXTENDED_FRAME_BOUNDS).unwrap_or(frame)),
@@ -164,6 +169,18 @@ fn read_window(window: HWND, own_process: u32, programs: &mut HashMap<u32, Strin
             own: process == own_process,
         })
     }
+}
+
+fn owner_of(window: HWND) -> Option<u64> {
+    // SAFETY: it only reads, and fails if the window no longer exists or has no owner.
+    unsafe { GetWindow(window, GW_OWNER) }.ok().map(id)
+}
+
+fn class_of(window: HWND) -> String {
+    let mut class_name = [0; 256];
+    // SAFETY: it only writes in the buffer, whose size it knows.
+    unsafe { GetClassNameW(window, &mut class_name) };
+    text(&class_name)
 }
 
 fn area(rect: RECT) -> Area {
@@ -328,6 +345,24 @@ impl Hands for RealHands<'_> {
 
     fn set_frame(&mut self, id: u64, frame: Area) -> Result<()> {
         set_position(id, None, frame, SWP_NOZORDER)
+    }
+
+    /// If the time runs out, Windows drops the message, so the window does not change its title later.
+    fn set_title(&mut self, id: u64, title: &str) -> Result<()> {
+        let title = HSTRING::from(title);
+        let mut accepted = 0;
+        // SAFETY: the text lives until the call returns, and Windows copies it for the other program.
+        let (answered, error) = unsafe {
+            let text = LPARAM(title.as_ptr() as isize);
+            let (flags, limit) = (SMTO_ABORTIFHUNG, ANSWER_LIMIT_MS);
+            let answer =
+                SendMessageTimeoutW(handle(id), WM_SETTEXT, WPARAM(0), text, flags, limit, Some(&mut accepted));
+            (answer.0 != 0, GetLastError())
+        };
+        if answered && accepted != 0 {
+            return Ok(());
+        }
+        Err(if answered { PlatformError::Other("La ventana no aceptó el título.".into()) } else { refused(error) })
     }
 }
 

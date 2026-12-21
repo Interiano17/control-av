@@ -82,6 +82,8 @@ pub enum PlatformError {
     SceneNotFound(String),
     #[error("No se encontró la ventana: {0}.")]
     WindowNotFound(String),
+    #[error("Hay {count} ventanas que coinciden: {titles}. Cierra la que sobra, o cambia en Configuración cómo reconocerla.")]
+    SeveralWindows { count: usize, titles: String },
     #[error("La ventana «{0}» está minimizada. Ábrela primero.")]
     WindowMinimized(String),
     #[error("Zoom no está en una reunión.")]
@@ -171,6 +173,8 @@ pub trait WindowManager: Send + Sync {
     /// Moves a window to a screen, maximized and on top.
     async fn move_to(&self, window: &WindowRef, display: &Display, guard: &TimerGuard) -> Result<()>;
     async fn restore(&self, window: &WindowRef, placement: &Placement, guard: &TimerGuard) -> Result<()>;
+    /// Changes the title of a window. Only for the second one of Zoom.
+    async fn rename(&self, window: &WindowRef, title: &str, guard: &TimerGuard) -> Result<()>;
 }
 
 #[async_trait]

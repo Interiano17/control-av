@@ -166,10 +166,23 @@
             onpick={(pattern) => config && (config.windows[key] = { ...pattern })}
           />
           <div class="grid three">
-            <label>Título<input bind:value={config.windows[key].title} /></label>
+            {#if key === "zoomMain"}
+              <label>Clase de su barra<input bind:value={config.windows.zoomToolbarClass} /></label>
+            {:else if key === "zoomSecond"}
+              <label>Título que le pone la app<input bind:value={config.windows.zoomSecondTitle} /></label>
+            {:else}
+              <label>Título<input bind:value={config.windows[key].title} /></label>
+            {/if}
             <label>Programa<input bind:value={config.windows[key].process} /></label>
             <label>Clase<input bind:value={config.windows[key].className} /></label>
           </div>
+          {#if key === "zoomSecond"}
+            <p class="muted hint">
+              Las dos ventanas de la reunión son iguales, así que en ambas listas sirve cualquiera de las dos. La app
+              sabe que la principal es la que tiene la barra de Zoom, y a la otra le pone este título para que OBS la
+              distinga.
+            </p>
+          {/if}
         {/each}
       </fieldset>
 
@@ -257,6 +270,10 @@
     display: flex;
     align-items: center;
     margin-top: 10px;
+  }
+
+  .hint {
+    margin-top: 6px;
   }
 
   .window {

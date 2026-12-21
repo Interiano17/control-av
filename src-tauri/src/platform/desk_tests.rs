@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::config::Config;
+use crate::config::{Config, Owns};
 use crate::platform::mock::{display, floating, full_screen};
 
 const TIMER: u32 = 3;
@@ -53,7 +53,7 @@ impl Lab {
 
     fn with(windows: Vec<OpenWindow>) -> Self {
         Self {
-            desk: RefCell::new(Desk { displays: (1..=4).map(display).collect(), windows }),
+            desk: RefCell::new(Desk { displays: (1..=4).map(display).collect(), windows, owned: vec![] }),
             kept: Kept::default(),
             stuck: vec![],
             patience: None,
@@ -96,6 +96,10 @@ impl Lab {
 
     fn restore(&mut self, id: u64, saved: &Placement) -> Result<()> {
         self.act(|lab, guard, kept| restore(lab, guard, kept, &window(id), saved))
+    }
+
+    fn rename(&mut self, id: u64) -> Result<()> {
+        self.act(|lab, guard, _| rename(lab, guard, &window(id), "Nuevo"))
     }
 
     fn placement(&self, id: u64) -> Placement {
@@ -147,6 +151,11 @@ impl Hands for Lab {
     fn set_frame(&mut self, id: u64, frame: Area) -> Result<()> {
         self.changes.push(("frame", id));
         self.desk.get_mut().set_frame(id, frame)
+    }
+
+    fn set_title(&mut self, id: u64, title: &str) -> Result<()> {
+        self.changes.push(("title", id));
+        self.desk.get_mut().set_title(id, title)
     }
 }
 
@@ -288,6 +297,7 @@ fn nothing_that_touches_the_timer_is_ever_changed() {
         assert!(lab.raise(id).is_err(), "{case}");
         assert!(lab.move_to(id, TV).is_err(), "{case}");
         assert!(lab.restore(id, &saved).is_err(), "{case}");
+        assert!(lab.rename(id).is_err(), "{case}");
         assert_eq!(lab.changes, [], "{case}");
     }
 
@@ -373,6 +383,7 @@ fn a_frozen_window_is_not_changed() {
     lab.stuck = vec![SPEAKER, ZOOM];
     assert!(lab.raise(SPEAKER).is_err());
     assert!(lab.move_to(ZOOM, TV).is_err());
+    assert!(lab.rename(SPEAKER).is_err());
     assert_eq!((lab.on_tv(), lab.changes.len()), (JW, 0));
 }
 
@@ -421,7 +432,8 @@ fn windows_are_recognized_by_every_field_that_is_filled() {
     let lab = Lab::new();
     let desk = lab.desk.borrow();
     let find = |title: &str, process: &str, class_name: &str| {
-        let pattern = WindowPattern { title: title.into(), process: process.into(), class_name: class_name.into() };
+        let pattern =
+            WindowPattern { title: title.into(), process: process.into(), class_name: class_name.into(), owns: None };
         desk.find(&pattern).map(|found| found.map(|window| window.id))
     };
     assert_eq!(find("zoom 2", "ZOOM.exe", ""), Ok(Some(SPEAKER)));
@@ -430,6 +442,38 @@ fn windows_are_recognized_by_every_field_that_is_filled() {
     assert_eq!(find("zoom 2", "JWLibrary", ""), Ok(None));
     assert_eq!(find(" ", "", ""), Ok(None));
     assert!(find("", "Zoom", "").unwrap_err().to_string().contains("Hay 2 ventanas"));
+}
+
+#[test]
+fn renaming_changes_only_the_title() {
+    let mut lab = Lab::new();
+    let before = lab.desk.borrow().clone();
+    lab.rename(SPEAKER).unwrap();
+    assert_eq!(lab.changes, [("title", SPEAKER)]);
+    assert_eq!(lab.open(SPEAKER).title, "Nuevo");
+    lab.window(SPEAKER, |window| window.title = "Zoom 2".into());
+    assert_eq!(lab.desk.borrow().windows, before.windows);
+}
+
+#[test]
+fn equal_windows_are_told_apart_by_the_toolbar() {
+    let mut lab = Lab::new();
+    for id in [ZOOM, SPEAKER] {
+        lab.window(id, |window| (window.title, window.class_name) = ("Reunión".into(), "Meeting".into()));
+    }
+    let find = |lab: &Lab, expected| {
+        let owns = Some(Owns { class_name: "Toolbar".into(), expected });
+        let pattern =
+            WindowPattern { process: "Zoom".into(), class_name: "Meeting".into(), owns, ..Default::default() };
+        lab.desk.borrow().find(&pattern).map(|found| found.map(|window| window.id))
+    };
+    // The toolbar is hidden, so it is only in the list of owners. Others own things too.
+    lab.desk.get_mut().owned = vec![(SPEAKER, "Tooltip".into()), (ZOOM, "Toolbar".into()), (JW, "Toolbar".into())];
+    assert_eq!((find(&lab, true), find(&lab, false)), (Ok(Some(ZOOM)), Ok(Some(SPEAKER))));
+
+    lab.desk.get_mut().owned.clear();
+    assert_eq!(find(&lab, true), Ok(None));
+    assert!(matches!(find(&lab, false), Err(PlatformError::SeveralWindows { count: 2, .. })));
 }
 
 #[test]

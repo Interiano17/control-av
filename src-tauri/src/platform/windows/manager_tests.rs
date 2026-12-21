@@ -8,11 +8,11 @@ use ::windows::core::{w, HSTRING};
 use ::windows::Win32::Foundation::LRESULT;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassW, MSG, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    RegisterClassW, MSG, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use super::*;
-use crate::config::{Config, TimerConfig};
+use crate::config::{Config, Owns, TimerConfig};
 use crate::platform::windows::displays::WindowsDisplays;
 use crate::platform::Displays;
 
@@ -38,6 +38,11 @@ struct TestWindow(WindowRef);
 
 impl TestWindow {
     fn open(title: &str, topmost: bool) -> Self {
+        Self::open_with(title, topmost, false)
+    }
+
+    /// `toolbar` is a hidden window that this one owns, like the one of Zoom.
+    fn open_with(title: &str, topmost: bool, toolbar: bool) -> Self {
         let (send, receive) = mpsc::channel();
         let name = title.to_string();
         thread::spawn(move || {
@@ -62,6 +67,16 @@ impl TestWindow {
                     None,
                     None,
                 );
+                if let (true, Ok(owner)) = (toolbar, &window) {
+                    let class = w!("ControlAvToolbar");
+                    RegisterClassW(&WNDCLASSW {
+                        lpfnWndProc: Some(behave),
+                        lpszClassName: class,
+                        ..Default::default()
+                    });
+                    let none = WINDOW_EX_STYLE(0);
+                    CreateWindowExW(none, class, None, WS_POPUP, 0, 0, 0, 0, Some(*owner), None, None, None).unwrap();
+                }
                 send.send(window.map(id)).unwrap();
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -148,6 +163,33 @@ async fn a_window_is_found_with_all_its_details() {
 
     let mine = WindowsManager::default();
     assert_eq!(mine.find(&choice.pattern).await.unwrap(), None, "the app never chooses its own windows");
+}
+
+#[tokio::test]
+async fn the_second_of_two_equal_windows_is_renamed() {
+    let _desktop = DESKTOP.lock().await;
+    let title = "Reunión de prueba";
+    let (main, second) = (TestWindow::open_with(title, false, true), TestWindow::open(title, false));
+    let manager = manager();
+    let pattern = |expected| WindowPattern {
+        class_name: "ControlAvTest".into(),
+        owns: Some(Owns { class_name: "ControlAvToolbar".into(), expected }),
+        ..Default::default()
+    };
+    assert_eq!(manager.find(&pattern(true)).await.unwrap().unwrap(), main.0);
+    assert_eq!(manager.find(&pattern(false)).await.unwrap().unwrap(), second.0);
+
+    let before = second.read();
+    let new = "Reunión de prueba - Teles";
+    manager.rename(&second.0, new, &no_timer()).await.unwrap();
+    assert_eq!(second.read(), OpenWindow { title: new.into(), ..before });
+    assert_eq!(main.read().title, title);
+    assert_eq!(manager.find(&pattern(false)).await.unwrap().unwrap().id, second.0.id);
+
+    second.freeze(Duration::from_secs(4));
+    assert!(manager.rename(&second.0, title, &no_timer()).await.is_err());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(second.read().title, new, "it does not obey later");
 }
 
 #[tokio::test]

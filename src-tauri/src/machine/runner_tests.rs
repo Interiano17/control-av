@@ -10,6 +10,7 @@ use crate::storage::test_dir;
 const JW: &str = "JW Library multimedia (simulado)";
 const SPEAKER: &str = "Zoom segunda (simulado)";
 const ZOOM: &str = "Zoom principal (simulado)";
+const SPEAKER_RENAMED: &str = "Zoom segunda (simulado) - Teles";
 
 struct Lab {
     engine: Arc<Engine>,
@@ -161,7 +162,7 @@ async fn an_assignment_for_one_can_use_the_second_window() {
     lab.camera("jose", true);
     lab.engine.prepare(&["José".into(), " ".into()]).await.unwrap();
     lab.run(Action::StartAssignment).await;
-    assert_eq!((lab.on_tv().as_str(), lab.system.spotlighted()), (SPEAKER, vec!["jose".to_string()]));
+    assert_eq!((lab.on_tv().as_str(), lab.system.spotlighted()), (SPEAKER_RENAMED, vec!["jose".to_string()]));
     lab.run(Action::EndAssignment).await;
     lab.assert_normal();
 }
@@ -665,6 +666,118 @@ async fn windows_can_be_tested_one_by_one_in_the_trial_app() {
     lab.run(Action::PutSpeaker).await;
     assert!(lab.engine.test_window(JwMedia, Raise).await.is_err(), "it would contradict the state");
     assert!(Lab::new().engine.test_window(JwMedia, Raise).await.is_err(), "only in the trial app");
+}
+
+fn renames(lab: &Lab) -> usize {
+    lab.system.take_changes().iter().filter(|change| change.what == "rename").count()
+}
+
+fn title_problem(lab: &Lab) -> Option<String> {
+    lab.engine.snapshot().zoom_title_problem
+}
+
+fn errors(lab: &Lab) -> usize {
+    lab.engine.snapshot().log.iter().filter(|entry| entry.level == LogLevel::Error).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_zoom_window_keeps_its_title() {
+    let lab = Lab::new();
+    lab.engine.refresh().await;
+    let entry = lab.engine.snapshot().log[0].clone();
+    assert!(entry.text.contains(SPEAKER_RENAMED) && entry.level == LogLevel::Ok, "{entry:?}");
+    lab.engine.refresh().await;
+    assert_eq!(renames(&lab), 1, "only when it is needed");
+
+    // The buttons find it with the new title, and Zoom may open it again with the old one.
+    lab.run(Action::PutSpeaker).await;
+    assert_eq!(lab.on_tv(), SPEAKER_RENAMED);
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    lab.engine.refresh().await;
+    assert_eq!((renames(&lab), title_problem(&lab)), (0, None), "one window alone is not a problem");
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: true });
+    lab.engine.refresh().await;
+    assert_eq!((renames(&lab), errors(&lab)), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_title_that_cannot_be_set_is_shown_until_it_is_solved() {
+    for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
+        let lab = Lab::new();
+        for _ in 0..2 {
+            lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
+            lab.engine.refresh().await;
+            assert!(title_problem(&lab).is_some(), "{kind:?}");
+            assert_eq!(errors(&lab), 1, "{kind:?}: the same problem is noted once");
+        }
+        // It blocks nothing, and it is tried again.
+        assert_eq!(lab.state(), AppState::Idle);
+        assert!(lab.engine.snapshot().allowed.contains(&Action::PutSpeaker));
+        lab.engine.refresh().await;
+        assert_eq!(title_problem(&lab), None, "{kind:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_any_doubt_no_zoom_window_is_renamed() {
+    type Edit = fn(&mut Config);
+    let cases: [(&str, Edit, Option<&str>); 6] = [
+        ("Zoom changed its toolbar", |c| c.windows.zoom_toolbar_class = "Otra".into(), Some("no distingue")),
+        ("the main one already has that title", |c| c.windows.zoom_second_title = ZOOM.into(), Some("principal")),
+        ("another program was chosen", |c| c.windows.zoom_second.process = "Otro".into(), Some("mismo programa")),
+        ("nobody knows where the timer is", |c| c.timer.program.clear(), Some("timer")),
+        ("nothing was chosen yet", |c| c.windows.zoom_second = Default::default(), None),
+        ("without a title to give", |c| c.windows.zoom_second_title = " ".into(), None),
+    ];
+    for (case, edit, expected) in cases {
+        let mut config = Config::simulated();
+        edit(&mut config);
+        let lab = Lab::with_config(config);
+        lab.engine.refresh().await;
+        assert_eq!(renames(&lab), 0, "{case}");
+        let problem = title_problem(&lab);
+        assert_eq!(problem.is_some(), expected.is_some(), "{case}: {problem:?}");
+        assert!(problem.unwrap_or_default().contains(expected.unwrap_or_default()), "{case}");
+        let items = lab.engine.check_system().await;
+        let second = items.iter().find(|item| item.label == "Segunda ventana de Zoom").unwrap();
+        assert_eq!(second.status, CheckStatus::Problem, "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_title_waits_until_a_sequence_ends() {
+    let lab = Lab::new();
+    let refresh = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(lab.engine.snapshot().running.is_some());
+        lab.engine.refresh().await;
+        lab.engine.check_system().await;
+    };
+    tokio::join!(lab.run(Action::PutSpeaker), refresh);
+    assert_eq!(renames(&lab), 0);
+    lab.engine.refresh().await;
+    assert_eq!(renames(&lab), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_looks_at_both_zoom_windows() {
+    let lab = Lab::new();
+    let check = async |label: &str| {
+        let items = lab.engine.check_system().await;
+        items.into_iter().find(|item| item.label == label).map(|item| (item.status, item.detail)).unwrap()
+    };
+    let (status, detail) = check("Segunda ventana de Zoom").await;
+    assert!(status == CheckStatus::Ok && detail.contains(SPEAKER_RENAMED), "{detail}");
+    assert_eq!(check("Ventana principal de Zoom").await, (CheckStatus::Ok, "Abierta, en la pantalla 1".into()));
+
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    let (status, detail) = check("Segunda ventana de Zoom").await;
+    assert!(status == CheckStatus::Problem && detail.contains("monitores duales"), "{detail}");
+
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: true });
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 0 }) });
+    let (status, detail) = check("Segunda ventana de Zoom").await;
+    assert!(status == CheckStatus::Problem && detail.contains("debe llamarse"), "{detail}");
 }
 
 /// Keys that were asked for, and one that another program already uses.

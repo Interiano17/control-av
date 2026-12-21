@@ -5,10 +5,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::config::{Config, WindowPattern};
+use crate::config::{Config, WindowPattern, WindowRole};
 use crate::machine::sequences::{own_participant, within};
+use crate::machine::zoom_windows::second_window;
 use crate::platform::timer_guard::{same_program, TimerGuard};
-use crate::platform::{Display, Platform, PlatformError, Result, Source, ZoomController};
+use crate::platform::{Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -89,23 +90,55 @@ async fn check_scenes(platform: &Platform, config: &Config) -> Result<String> {
     Ok("Encontradas".into())
 }
 
+/// `closed` is what to say when it is not there.
+async fn open_window(platform: &Platform, pattern: &WindowPattern, closed: &str) -> Result<WindowRef> {
+    if pattern.is_empty() {
+        return Err(PlatformError::Other("Falta indicar esta ventana en Configuración.".into()));
+    }
+    platform.windows.find(pattern).await?.ok_or_else(|| PlatformError::Other(closed.into()))
+}
+
 async fn check_window(
     platform: &Platform,
     pattern: &WindowPattern,
     find: impl Fn(&[Display]) -> Result<Display>,
     place: &str,
+    closed: &str,
 ) -> Result<String> {
-    if pattern.is_empty() {
-        return Err(PlatformError::Other("Falta indicar esta ventana en Configuración.".into()));
-    }
-    let Some(window) = platform.windows.find(pattern).await? else {
-        return Err(PlatformError::Other("No está abierta.".into()));
-    };
+    let window = open_window(platform, pattern, closed).await?;
     let display = find(&platform.displays.list().await?)?.index;
     if platform.windows.placement(&window).await?.display != display {
         return Err(PlatformError::Other(format!("Está abierta, pero debe estar en {place} (pantalla {display}).")));
     }
     Ok(format!("En {place}"))
+}
+
+async fn check_main_zoom_window(platform: &Platform, config: &Config) -> Result<String> {
+    let closed = "No está abierta, o la app no reconoce su barra de herramientas.";
+    let window = open_window(platform, &config.windows.pattern(WindowRole::ZoomMain), closed).await?;
+    // Minimized, OBS cannot capture it.
+    let display = platform.windows.placement(&window).await?.display;
+    Ok(format!("Abierta, en la pantalla {display}"))
+}
+
+/// On the TVs, and with the title that OBS looks for.
+async fn check_second_zoom_window(platform: &Platform, config: &Config) -> Result<String> {
+    let pattern = config.windows.pattern(WindowRole::ZoomSecond);
+    let closed = "No está abierta. En Zoom, activa «Usar monitores duales».";
+    // Any doubt about which one it is goes before where it is.
+    let second = if pattern.is_empty() { None } else { second_window(platform, config).await? };
+    let place = check_window(platform, &pattern, |all| config.displays.find_tv(all), "las teles", closed).await?;
+    let title = config.windows.zoom_second_title.trim();
+    match second {
+        Some(window) if window.title == title => Ok(format!("{place}, con el título «{title}»")),
+        Some(window) => Err(PlatformError::Other(format!(
+            "Se llama «{}» y debe llamarse «{title}», para que OBS la distinga. La app se lo pone sola; si no lo logra, el registro dice por qué.",
+            window.title
+        ))),
+        None => Err(PlatformError::Other(
+            "No se sabe si es la segunda, porque no se encontró la ventana principal.".into(),
+        )),
+    }
 }
 
 /// Whether the app knows what it must never touch. Without this it moves no window.
@@ -180,6 +213,7 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
             &windows.zoom_participants,
             |all| displays.find_operator(all),
             "el monitor del equipo AV",
+            "No está abierta.",
         );
         items.extend([
             item("Reunión de Zoom", sources.zoom, within(LIMIT, check_meeting(zoom.as_ref())).await),
@@ -192,14 +226,19 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
             by_hand("Nuestra cámara en Zoom", "Mira en Zoom que esté encendida."),
         ]);
     }
-    for (label, pattern) in
-        [("Segunda ventana de Zoom", &windows.zoom_second), ("Ventana multimedia de JW Library", &windows.jw_media)]
-    {
-        items.push(item(
-            label,
+    let jw = check_window(platform, &windows.jw_media, |all| displays.find_tv(all), "las teles", "No está abierta.");
+    items.extend([
+        item(
+            "Ventana principal de Zoom",
             sources.windows,
-            within(LIMIT, check_window(platform, pattern, |all| displays.find_tv(all), "las teles")).await,
-        ));
-    }
+            within(LIMIT, check_main_zoom_window(platform, config)).await,
+        ),
+        item(
+            "Segunda ventana de Zoom",
+            sources.windows,
+            within(LIMIT, check_second_zoom_window(platform, config)).await,
+        ),
+        item("Ventana multimedia de JW Library", sources.windows, within(LIMIT, jw).await),
+    ]);
     items
 }

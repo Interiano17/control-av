@@ -13,6 +13,12 @@
         { kind: "obsConnected", label: "OBS abierto", on: simulator.obsConnected, source: sources.obs },
         { kind: "inMeeting", label: "Zoom en reunión", on: simulator.inMeeting, source: sources.zoom },
         { kind: "jwOpen", label: "JW Library abierta", on: simulator.jwOpen, source: sources.windows },
+        {
+          kind: "secondWindowOpen",
+          label: "Segunda ventana de Zoom abierta",
+          on: simulator.secondWindowOpen,
+          source: sources.windows,
+        },
         { kind: "tvConnected", label: "Teles conectadas", on: simulator.tvConnected, source: sources.displays },
       ] as const
     ).filter((item) => item.source === "simulated"),
