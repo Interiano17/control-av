@@ -43,6 +43,15 @@ impl TestWindow {
 
     /// `toolbar` is a hidden window that this one owns, like the one of Zoom.
     fn open_with(title: &str, topmost: bool, toolbar: bool) -> Self {
+        Self::open_at(title, topmost, toolbar, None)
+    }
+
+    /// Without borders and exactly on this area, like a full screen projector of OBS.
+    fn open_projector(title: &str, area: Area) -> Self {
+        Self::open_at(title, true, false, Some(area))
+    }
+
+    fn open_at(title: &str, topmost: bool, toolbar: bool, filling: Option<Area>) -> Self {
         let (send, receive) = mpsc::channel();
         let name = title.to_string();
         thread::spawn(move || {
@@ -53,15 +62,19 @@ impl TestWindow {
             // second time registering fails, which is fine.
             unsafe {
                 RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(behave), lpszClassName: class, ..Default::default() });
+                let (frame, place) = match filling {
+                    Some(area) => (WS_POPUP, area),
+                    None => (WS_OVERLAPPEDWINDOW, Area { x: 100, y: 100, width: 700, height: 500 }),
+                };
                 let window = CreateWindowExW(
                     style,
                     class,
                     &HSTRING::from(name),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                    100,
-                    100,
-                    700,
-                    500,
+                    frame | WS_VISIBLE,
+                    place.x,
+                    place.y,
+                    place.width,
+                    place.height,
                     None,
                     None,
                     None,
@@ -190,6 +203,31 @@ async fn the_second_of_two_equal_windows_is_renamed() {
     assert!(manager.rename(&second.0, title, &no_timer()).await.is_err());
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(second.read().title, new, "it does not obey later");
+}
+
+#[tokio::test]
+async fn only_a_projector_that_fills_the_screen_of_the_tvs_is_closed() {
+    let _desktop = DESKTOP.lock().await;
+    let target = screen().await;
+    if target.id.is_empty() {
+        println!("skipped: this computer does not identify its screen");
+        return;
+    }
+    let title = "Proyector - Fuente: Teles";
+    let (projector, normal) = (TestWindow::open_projector(title, target.area()), TestWindow::open(title, false));
+    let manager = manager();
+    let program = std::env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().into_owned();
+    let pattern = WindowPattern { title: "Proyector".into(), process: program, ..Default::default() };
+    assert_eq!(manager.find_all(&pattern).await.unwrap().len(), 2);
+    assert!(manager.close_projector(&normal.0, &pattern, &target, &no_timer()).await.is_err());
+
+    projector.freeze(Duration::from_secs(4));
+    assert!(manager.close_projector(&projector.0, &pattern, &target, &no_timer()).await.is_err());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(manager.find_all(&pattern).await.unwrap().len(), 2, "it does not obey later");
+
+    manager.close_projector(&projector.0, &pattern, &target, &no_timer()).await.unwrap();
+    assert!(soon(async || manager.find_all(&pattern).await.unwrap() == [normal.0.clone()]).await);
 }
 
 #[tokio::test]

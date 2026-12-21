@@ -16,7 +16,6 @@ use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile};
 use crate::names::{resolve, Candidate, Slot};
-use crate::platform::desk::Placement;
 use crate::platform::{Display, Platform, Sources, WindowInfo};
 
 mod updates;
@@ -69,6 +68,8 @@ pub struct Snapshot {
     pub update: Option<UpdateOffer>,
     /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
     pub zoom_task: Option<String>,
+    /// The app was asked to close with the projector open: "¿Cerrar el proyector…?".
+    pub close_question: bool,
     pub sources: Sources,
     /// This is the trial app, which has some options of its own.
     pub trial: bool,
@@ -92,6 +93,29 @@ struct Inner {
     update: Option<PendingUpdate>,
     zoom_by_hand: bool,
     zoom_task: Option<String>,
+    close_question: bool,
+    /// The volunteer already decided to close. Closing the app must not ask again.
+    leaving: bool,
+}
+
+/// What to do when somebody closes the window of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    Now,
+    /// The interface asks first, because the projector is open.
+    Ask,
+}
+
+/// The answer to "¿Cerrar el proyector y dejar JW Library en las teles?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseAnswer {
+    /// "Terminar con Zoom" and then close the app.
+    EndZoom,
+    /// Close the app and leave the projector as it is.
+    LeaveOpen,
+    /// Do not close the app.
+    Cancel,
 }
 
 pub struct Engine {
@@ -99,7 +123,6 @@ pub struct Engine {
     ignore_meeting: bool,
     config_file: ConfigFile,
     assignments: AssignmentsFile,
-    zoom_placement: Arc<Mutex<Option<Placement>>>,
     tested: window_test::Moved,
     /// Held while the second Zoom window gets its title.
     naming: tokio::sync::Mutex<()>,
@@ -159,7 +182,6 @@ impl Engine {
             ignore_meeting: false,
             config_file,
             assignments,
-            zoom_placement: Arc::default(),
             tested: Arc::default(),
             naming: tokio::sync::Mutex::default(),
             inner: Mutex::new(Inner {
@@ -179,6 +201,8 @@ impl Engine {
                 update: None,
                 zoom_by_hand,
                 zoom_task: None,
+                close_question: false,
+                leaving: false,
             }),
             emitting: Mutex::new(()),
             notify: Box::new(notify),
@@ -207,6 +231,7 @@ impl Engine {
             zoom_title_problem: inner.zoom_title_problem.clone(),
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
+            close_question: inner.close_question,
             sources: self.platform.sources,
             trial: self.platform.trial,
         }
@@ -254,7 +279,6 @@ impl Engine {
                 platform: self.platform.clone(),
                 config: inner.config.clone(),
                 assignees: inner.live.clone(),
-                zoom_placement: self.zoom_placement.clone(),
             };
             // What the volunteer does in Zoom goes last, once the TVs and OBS are in place.
             let (by_hand, plan): (Vec<Step>, Vec<Step>) = steps(action, inner.live.len())
@@ -296,12 +320,11 @@ impl Engine {
             if let Some(task) = by_hand.iter().find_map(|step| step.zoom_task()) {
                 inner.zoom_task = Some(task.into());
             }
-            if target == Mode::Idle {
+            if matches!(target, Mode::Idle | Mode::ZoomEnded) {
                 inner.names.clear();
                 inner.chosen.clear();
                 inner.slots.clear();
                 inner.live.clear();
-                *self.zoom_placement.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             }
         }
         self.emit();
@@ -467,6 +490,78 @@ impl Engine {
 
     pub async fn scenes(&self) -> Vec<String> {
         within(READ_LIMIT, self.platform.obs.scenes()).await.unwrap_or_default()
+    }
+
+    /// Sources of a scene, to choose the ones of the projector in Settings.
+    pub async fn scene_sources(&self, scene: &str) -> Vec<String> {
+        let mut sources = within(READ_LIMIT, self.platform.obs.sources(scene)).await.unwrap_or_default();
+        // A source may be twice in a scene, and the list shows each name once.
+        let mut seen = std::collections::HashSet::new();
+        sources.retain(|source| seen.insert(source.clone()));
+        sources
+    }
+
+    fn context(&self, config: Config) -> Context {
+        Context { platform: self.platform.clone(), config, assignees: vec![] }
+    }
+
+    /// "Abrir proyector" in "Revisar sistema". Only when it is missing, like the first step of the TVs.
+    pub async fn open_projector(&self) -> Result<(), String> {
+        let step = Step::OpenProjector;
+        let context = {
+            let mut inner = self.inner();
+            if inner.busy() {
+                return Err("Espera a que termine la acción en curso.".into());
+            }
+            let context = self.context(inner.config.clone());
+            inner.running = Some(RunningStep { label: step.label(&context), number: 1, total: 1 });
+            context
+        };
+        self.emit();
+        let label = step.label(&context);
+        let result = run_guarded(step, &context).await;
+        {
+            let mut inner = self.inner();
+            inner.running = None;
+            match &result {
+                Ok(()) => inner.add_log(LogLevel::Ok, label),
+                Err(message) => inner.add_log(LogLevel::Error, format!("Falló: {label}. {message}")),
+            }
+        }
+        self.emit();
+        result
+    }
+
+    /// Somebody closed the window. With the projector open on the TVs the volunteer decides; if
+    /// that cannot be known, nothing is closed anyway, so the app just closes.
+    pub async fn request_close(&self) -> Closing {
+        if self.inner().leaving {
+            return Closing::Now;
+        }
+        let context = self.context(self.config());
+        let open = within(READ_LIMIT, context.projectors()).await.is_ok_and(|(_, found)| !found.on_tv.is_empty());
+        if !open {
+            return Closing::Now;
+        }
+        self.inner().close_question = true;
+        self.emit();
+        Closing::Ask
+    }
+
+    /// Returns whether the app may close now. After a failed step it stays open to show which one.
+    pub async fn answer_close(&self, answer: CloseAnswer) -> Result<bool, String> {
+        self.inner().close_question = false;
+        self.emit();
+        let leave = match answer {
+            CloseAnswer::Cancel => false,
+            CloseAnswer::LeaveOpen => true,
+            CloseAnswer::EndZoom => {
+                self.run(Action::EndZoom).await?;
+                !matches!(self.inner().state, AppState::Error { .. })
+            }
+        };
+        self.inner().leaving = leave;
+        Ok(leave)
     }
 
     /// The screens to show in Settings.

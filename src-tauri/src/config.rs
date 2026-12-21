@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
-use crate::platform::mock::{simulated_display_id, SIMULATED_MEETING_CLASS, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM};
+use crate::platform::mock::{
+    simulated_display_id, SIMULATED_ASSIGNMENT_SOURCE, SIMULATED_JW_SOURCE, SIMULATED_MEETING_CLASS, SIMULATED_OBS,
+    SIMULATED_PROJECTOR_SCENE, SIMULATED_SPEAKER_SOURCE, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM,
+};
 use crate::platform::{Display, PlatformError, Source, Sources};
 use crate::storage::{self, Loaded};
 
@@ -98,10 +101,13 @@ pub struct ObsConfig {
     pub host: String,
     pub port: u16,
     pub password: String,
-    /// Scene that captures the TVs.
-    pub tv_scene: String,
+    /// Scene that the projector shows on the TVs. The app shows one of its sources and hides the rest.
+    pub projector_scene: String,
+    /// Scene that goes to Zoom while an image is shown. It captures the window of JW Library.
+    pub image_scene: String,
     /// Scene with the webcam, used the rest of the time.
     pub webcam_scene: String,
+    pub sources: ProjectorSources,
 }
 
 impl Default for ObsConfig {
@@ -110,8 +116,50 @@ impl Default for ObsConfig {
             host: "localhost".into(),
             port: 4455,
             password: String::new(),
-            tv_scene: String::new(),
+            projector_scene: String::new(),
+            image_scene: String::new(),
             webcam_scene: String::new(),
+            sources: ProjectorSources::default(),
+        }
+    }
+}
+
+/// Sources of the scene of the projector. Speaker and assignment may be the same one, when the
+/// assignment is seen in the second Zoom window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectorSources {
+    pub jw_library: String,
+    pub speaker: String,
+    pub assignment: String,
+}
+
+/// What the projector can show on the TVs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TvSource {
+    JwLibrary,
+    Speaker,
+    Assignment,
+}
+
+impl TvSource {
+    pub const ALL: [TvSource; 3] = [TvSource::JwLibrary, TvSource::Speaker, TvSource::Assignment];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::JwLibrary => "fuente de JW Library en el proyector",
+            Self::Speaker => "fuente del discursante en el proyector",
+            Self::Assignment => "fuente de la asignación en el proyector",
+        }
+    }
+}
+
+impl ProjectorSources {
+    pub fn get(&self, source: TvSource) -> &str {
+        match source {
+            TvSource::JwLibrary => self.jw_library.trim(),
+            TvSource::Speaker => self.speaker.trim(),
+            TvSource::Assignment => self.assignment.trim(),
         }
     }
 }
@@ -154,6 +202,8 @@ pub struct WindowsConfig {
     pub zoom_toolbar_class: String,
     /// Title that the app gives to the second window, so OBS can tell it from the main one.
     pub zoom_second_title: String,
+    /// A full screen projector of OBS. It is also recognized by filling the screen of the TVs.
+    pub obs_projector: WindowPattern,
 }
 
 impl Default for WindowsConfig {
@@ -165,6 +215,8 @@ impl Default for WindowsConfig {
             jw_media: WindowPattern::default(),
             zoom_toolbar_class: "ZPToolBarParentWndClass".into(),
             zoom_second_title: "Zoom Reunión - Teles".into(),
+            // From the code of OBS, in Spanish. Its class is still unknown.
+            obs_projector: WindowPattern { title: "Proyector".into(), process: "obs64".into(), ..Default::default() },
         }
     }
 }
@@ -191,6 +243,11 @@ impl WindowRole {
 }
 
 impl WindowsConfig {
+    /// Closing a window needs both: the program alone would also match the main window of OBS.
+    pub fn knows_the_projector(&self) -> bool {
+        !self.obs_projector.title.trim().is_empty() && !self.obs_projector.process.trim().is_empty()
+    }
+
     pub fn pattern(&self, role: WindowRole) -> WindowPattern {
         let toolbar = self.zoom_toolbar_class.trim();
         let meeting = |window: &WindowPattern, expected| {
@@ -312,8 +369,14 @@ impl Config {
                 ..Default::default()
             },
             obs: ObsConfig {
-                tv_scene: "Audio y video".into(),
+                projector_scene: SIMULATED_PROJECTOR_SCENE.into(),
+                image_scene: "Audio y video".into(),
                 webcam_scene: "Discursante".into(),
+                sources: ProjectorSources {
+                    jw_library: SIMULATED_JW_SOURCE.into(),
+                    speaker: SIMULATED_SPEAKER_SOURCE.into(),
+                    assignment: SIMULATED_ASSIGNMENT_SOURCE.into(),
+                },
                 ..Default::default()
             },
             windows: WindowsConfig {
@@ -323,6 +386,11 @@ impl Config {
                 jw_media: by_title("JW Library multimedia (simulado)"),
                 zoom_toolbar_class: SIMULATED_TOOLBAR_CLASS.into(),
                 zoom_second_title: "Zoom segunda (simulado) - Teles".into(),
+                obs_projector: WindowPattern {
+                    title: "Proyector".into(),
+                    process: SIMULATED_OBS.into(),
+                    ..Default::default()
+                },
             },
             timer: TimerConfig { program: "Timer (simulado)".into(), absent: false },
             zoom: ZoomConfig { own_name: "Audio y Video".into(), ..Default::default() },
@@ -367,6 +435,14 @@ impl Config {
         {
             return Err("La pantalla del timer no se puede usar para otra cosa.".into());
         }
+        let sources = &self.obs.sources;
+        let jw = sources.get(TvSource::JwLibrary);
+        if !jw.is_empty() && [TvSource::Speaker, TvSource::Assignment].iter().any(|other| sources.get(*other) == jw) {
+            return Err(
+                "La fuente de JW Library en el proyector debe ser otra que la del discursante y la de la asignación."
+                    .into(),
+            );
+        }
         if !(1..=60).contains(&self.timing.step_seconds) {
             return Err("El tiempo máximo por paso debe estar entre 1 y 60 segundos.".into());
         }
@@ -388,8 +464,14 @@ impl Config {
             (monitors.tv.is_empty(), "pantalla de las teles"),
             (for_timer(monitors.timer.is_empty()), "pantalla del timer"),
             (for_timer(self.timer.program.trim().is_empty()), "programa del timer"),
-            (self.obs.tv_scene.trim().is_empty(), "escena de las teles en OBS"),
+            (self.obs.projector_scene.trim().is_empty(), "escena del proyector en OBS"),
+            (self.obs.image_scene.trim().is_empty(), "escena con la imagen en OBS"),
             (self.obs.webcam_scene.trim().is_empty(), "escena de la cámara en OBS"),
+            (self.obs.sources.get(TvSource::JwLibrary).is_empty(), TvSource::JwLibrary.label()),
+            (self.obs.sources.get(TvSource::Speaker).is_empty(), TvSource::Speaker.label()),
+            // Assignments need the app to control Zoom.
+            (for_zoom(self.obs.sources.get(TvSource::Assignment).is_empty()), TvSource::Assignment.label()),
+            (!windows.knows_the_projector(), "cómo reconocer el proyector de OBS (programa y título)"),
             (windows.zoom_main.is_empty(), WindowRole::ZoomMain.label()),
             (windows.zoom_second.is_empty(), WindowRole::ZoomSecond.label()),
             (windows.zoom_toolbar_class.trim().is_empty(), "clase de la barra de herramientas de Zoom"),
@@ -496,12 +578,14 @@ mod tests {
         let dir = storage::test_dir();
         fs::write(
             dir.join("config.json"),
-            "\u{feff}{\"obs\":{\"tvScene\":\"Teles\"},\"displays\":{\"tv\":2,\"operator\":4}}",
+            "\u{feff}{\"obs\":{\"projectorScene\":\"Teles\",\"tvScene\":\"Vieja\"},\"displays\":{\"tv\":2,\"operator\":4}}",
         )
         .unwrap();
         let (config, warning) = ConfigFile::new(&dir, Config::default()).load();
         assert_eq!(warning, None);
-        assert_eq!(config.obs.tv_scene, "Teles");
+        assert_eq!(config.obs.projector_scene, "Teles");
+        // The old scene of the TVs captured the screen that now shows the projector: it is not reused.
+        assert_eq!(config.obs.image_scene, "");
         assert_eq!(config.obs.port, 4455);
         assert_eq!((config.displays.tv, config.displays.timer), (2, 3));
     }
@@ -617,10 +701,13 @@ mod tests {
 
     #[test]
     fn real_defaults_list_what_is_still_unknown() {
-        assert_eq!(Config::default().missing(false).len(), 10);
-        assert_eq!(Config::default().missing(true).len(), 8);
+        assert_eq!(Config::default().missing(false).len(), 14);
+        assert_eq!(Config::default().missing(true).len(), 11);
         let absent = Config { timer: TimerConfig { absent: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(absent.missing(true).len(), 6);
+        assert_eq!(absent.missing(true).len(), 9);
+        let mut unknown = Config::simulated();
+        unknown.windows.obs_projector.title.clear();
+        assert_eq!(unknown.missing(false), ["cómo reconocer el proyector de OBS (programa y título)"]);
         assert!(Config::simulated().missing(false).is_empty());
     }
 
@@ -633,5 +720,14 @@ mod tests {
         assert_eq!((config.obs, config.zoom), (ObsConfig::default(), ZoomConfig::default()));
         let real = Sources { displays: Source::Real, windows: Source::Real, ..real_obs };
         assert_eq!(Config::defaults_for(real), Config::default());
+    }
+
+    #[test]
+    fn jw_library_never_shares_its_source() {
+        let mut config = Config::simulated();
+        config.obs.sources.assignment = config.obs.sources.speaker.clone();
+        assert_eq!(config.check_valid(), Ok(()), "the assignment may be seen in the second window");
+        config.obs.sources.speaker = format!(" {} ", config.obs.sources.jw_library);
+        assert!(config.check_valid().is_err());
     }
 }

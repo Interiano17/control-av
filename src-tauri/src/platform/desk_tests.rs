@@ -98,6 +98,11 @@ impl Lab {
         self.act(|lab, guard, kept| restore(lab, guard, kept, &window(id), saved))
     }
 
+    fn close_projector(&mut self, id: u64, on: u32) -> Result<()> {
+        let pattern = projector_pattern();
+        self.act(|lab, guard, _| close_projector(lab, guard, &window(id), &pattern, &display(on)))
+    }
+
     fn rename(&mut self, id: u64) -> Result<()> {
         self.act(|lab, guard, _| rename(lab, guard, &window(id), "Nuevo"))
     }
@@ -156,6 +161,11 @@ impl Hands for Lab {
     fn set_title(&mut self, id: u64, title: &str) -> Result<()> {
         self.changes.push(("title", id));
         self.desk.get_mut().set_title(id, title)
+    }
+
+    fn close(&mut self, id: u64) -> Result<()> {
+        self.changes.push(("close", id));
+        self.desk.get_mut().close(id)
     }
 }
 
@@ -490,4 +500,75 @@ fn a_chosen_window_is_recognized_again() {
     }
     assert_eq!(choices[0].pattern.class_name, "", "it would be another one next time");
     assert_eq!((choices[0].display, choices[0].always_on_top), (Some(TV), false));
+}
+
+const PROJECTOR: u64 = 6;
+const OBS: u64 = 7;
+
+fn projector_pattern() -> WindowPattern {
+    WindowPattern { title: "Proyector".into(), process: "obs64".into(), ..Default::default() }
+}
+
+/// A projector on the TVs and the main window of OBS, maximized on the AV monitor.
+fn with_obs() -> Lab {
+    let mut windows = vec![
+        OpenWindow { topmost: true, ..floating(PROJECTOR, "Proyector - Fuente: Teles", "obs64", display(TV).area()) },
+        full_screen(OBS, "OBS 32.1.1 - Perfil: Sin Título", "obs64", 2),
+    ];
+    windows.extend(Lab::new().desk.into_inner().windows);
+    Lab::with(windows)
+}
+
+#[test]
+fn the_projector_is_found_by_program_title_and_the_whole_screen() {
+    let lab = with_obs();
+    let desk = lab.desk.borrow();
+    let projector = lab.open(PROJECTOR);
+    assert!(desk.is_projector(&projector, &projector_pattern(), display(TV).area()));
+    assert!(!desk.is_projector(&projector, &projector_pattern(), display(2).area()), "another screen");
+    let other_program = WindowPattern { process: "Zoom".into(), ..projector_pattern() };
+    assert!(!desk.is_projector(&projector, &other_program, display(TV).area()));
+    let any_title = WindowPattern { title: String::new(), ..projector_pattern() };
+    assert!(!desk.is_projector(&projector, &any_title, display(TV).area()), "it needs both");
+    let half = OpenWindow { bounds: Area { width: 960, ..display(TV).area() }, ..projector };
+    assert!(!desk.is_projector(&half, &projector_pattern(), display(TV).area()));
+    assert_eq!(desk.find_all(&WindowPattern { process: "obs64".into(), ..Default::default() }).len(), 2);
+}
+
+#[test]
+fn closing_the_projector_never_closes_anything_else() {
+    let mut lab = with_obs();
+    // The main window of OBS, maximized on the TVs, is still not a projector.
+    lab.window(OBS, |obs| obs.title = "Proyector de pruebas".into());
+    let mut on_tv = with_obs();
+    on_tv.window(OBS, |obs| *obs = full_screen(OBS, "Proyector de pruebas", "obs64", TV));
+    assert!(on_tv.close_projector(OBS, TV).is_err());
+    assert!(lab.close_projector(OBS, 2).is_err());
+    assert!(lab.close_projector(PROJECTOR, 2).is_err(), "not the screen it was asked for");
+    assert!(lab.changes.is_empty() && on_tv.changes.is_empty());
+
+    lab.close_projector(PROJECTOR, TV).unwrap();
+    assert_eq!(lab.changes, [("close", PROJECTOR)]);
+    assert_eq!(lab.on_tv(), JW);
+    // Closed in between: nothing to do.
+    lab.close_projector(PROJECTOR, TV).unwrap();
+    assert_eq!(lab.changes.len(), 1);
+}
+
+#[test]
+fn the_projector_is_not_closed_if_it_changed_or_touches_the_timer() {
+    let mut lab = with_obs();
+    lab.window(PROJECTOR, |projector| projector.title = "Otra".into());
+    assert!(lab.close_projector(PROJECTOR, TV).is_err());
+
+    let mut lab = with_obs();
+    lab.window(PROJECTOR, |projector| projector.program = "Timer (simulado)".into());
+    let pattern = WindowPattern { process: "Timer (simulado)".into(), ..projector_pattern() };
+    let refused = lab.act(|lab, guard, _| close_projector(lab, guard, &window(PROJECTOR), &pattern, &display(TV)));
+    assert!(refused.unwrap_err().to_string().contains("timer"));
+
+    let mut lab = with_obs();
+    lab.stuck = vec![PROJECTOR];
+    assert!(lab.close_projector(PROJECTOR, TV).is_err());
+    assert!(lab.changes.is_empty());
 }

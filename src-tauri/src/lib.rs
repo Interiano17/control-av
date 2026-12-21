@@ -12,12 +12,12 @@ mod updater;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
 use config::Config;
 use events::{ShortcutRejected, SnapshotChanged};
-use machine::runner::Engine;
+use machine::runner::{Closing, Engine};
 use platform::mock::MockSystem;
 use updater::GithubUpdater;
 
@@ -38,6 +38,9 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::get_config,
             commands::save_config,
             commands::list_scenes,
+            commands::list_scene_sources,
+            commands::open_projector,
+            commands::answer_close,
             commands::list_displays,
             commands::list_windows,
             commands::test_window,
@@ -58,6 +61,18 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(ipc.invoke_handler())
+        .on_window_event(|window, event| {
+            // With the projector open the volunteer decides. `answer_close` closes the app afterwards.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let (app, engine) = (window.app_handle().clone(), window.state::<Arc<Engine>>().inner().clone());
+                tauri::async_runtime::spawn(async move {
+                    if engine.request_close().await == Closing::Now {
+                        app.exit(0);
+                    }
+                });
+            }
+        })
         .setup(move |app| {
             ipc.mount_events(app)?;
 

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import ActionLog from "./components/ActionLog.svelte";
   import AssignmentSection from "./components/AssignmentSection.svelte";
+  import CloseQuestion from "./components/CloseQuestion.svelte";
   import ErrorPanel from "./components/ErrorPanel.svelte";
   import SettingsDialog from "./components/SettingsDialog.svelte";
   import SimulatorPanel from "./components/SimulatorPanel.svelte";
@@ -86,11 +87,15 @@
     <button onclick={() => (configuring = true)}>Configuración</button>
     <span class="hint muted">¿Te perdiste? Restaurar deja JW Library en las teles.</span>
     <button class="restore" disabled={!app.can("restore")} onclick={() => app.run("restore")}>Restaurar</button>
+    <button class="restore" disabled={!app.can("endZoom")} onclick={() => app.run("endZoom")}>Terminar con Zoom</button>
   </footer>
 </div>
 
 {#if checking}
   <SystemCheck onclose={() => (checking = false)} />
+{/if}
+{#if snapshot?.closeQuestion}
+  <CloseQuestion {app} />
 {/if}
 {#if configuring}
   <SettingsDialog trial={snapshot?.trial ?? false} onclose={() => (configuring = false)} />

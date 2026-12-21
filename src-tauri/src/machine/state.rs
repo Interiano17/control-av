@@ -12,6 +12,8 @@ pub enum Mode {
     ImageShown,
     AssignmentPreparing,
     AssignmentLive,
+    /// "Terminar con Zoom": no projector, and JW Library on the TVs for the rest of the meeting.
+    ZoomEnded,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -22,6 +24,7 @@ pub enum AppState {
     ImageShown,
     AssignmentPreparing,
     AssignmentLive,
+    ZoomEnded,
     Error {
         step: String,
         message: String,
@@ -40,6 +43,7 @@ impl From<Mode> for AppState {
             Mode::ImageShown => Self::ImageShown,
             Mode::AssignmentPreparing => Self::AssignmentPreparing,
             Mode::AssignmentLive => Self::AssignmentLive,
+            Mode::ZoomEnded => Self::ZoomEnded,
         }
     }
 }
@@ -56,12 +60,14 @@ pub enum Action {
     StartAssignment,
     EndAssignment,
     Restore,
+    /// "Terminar con Zoom".
+    EndZoom,
     /// "Ya lo terminé a mano".
     ConfirmManual,
 }
 
 impl Action {
-    pub const ALL: [Action; 10] = [
+    pub const ALL: [Action; 11] = [
         Action::PutSpeaker,
         Action::EndSpeech,
         Action::ShowImage,
@@ -71,6 +77,7 @@ impl Action {
         Action::StartAssignment,
         Action::EndAssignment,
         Action::Restore,
+        Action::EndZoom,
         Action::ConfirmManual,
     ];
 
@@ -86,6 +93,7 @@ impl Action {
             Action::StartAssignment => "Iniciar asignación",
             Action::EndAssignment => "Terminar asignación",
             Action::Restore => "Restaurar",
+            Action::EndZoom => "Terminar con Zoom",
             Action::ConfirmManual => "Ya lo terminé a mano",
         }
     }
@@ -95,7 +103,13 @@ impl AppState {
     /// Where an action leads from this state, or `None` if it does not apply.
     pub fn next(&self, action: Action) -> Option<Mode> {
         match (self, action) {
+            // Everything is already as it should be, and restoring would open the projector again.
+            (Self::ZoomEnded, Action::Restore | Action::EndZoom) => None,
             (_, Action::Restore) => Some(Mode::Idle),
+            (_, Action::EndZoom) => Some(Mode::ZoomEnded),
+            // Zoom may be needed again. The first step opens the projector.
+            (Self::ZoomEnded, Action::PutSpeaker) => Some(Mode::SpeakerOnTv),
+            (Self::ZoomEnded, Action::PrepareAssignment) => Some(Mode::AssignmentPreparing),
             (Self::Error { target, .. }, Action::ConfirmManual) => Some(*target),
             (Self::Idle, Action::PutSpeaker) => Some(Mode::SpeakerOnTv),
             (Self::SpeakerOnTv, Action::ShowImage) => Some(Mode::ImageShown),
@@ -124,12 +138,13 @@ mod tests {
             target: Mode::ImageShown,
         };
         let expected = [
-            (AppState::Idle, vec![PutSpeaker, PrepareAssignment, Restore]),
-            (AppState::SpeakerOnTv, vec![EndSpeech, ShowImage, Restore]),
-            (AppState::ImageShown, vec![HideImage, Restore]),
-            (AppState::AssignmentPreparing, vec![CancelAssignment, StartAssignment, Restore]),
-            (AppState::AssignmentLive, vec![EndAssignment, Restore]),
-            (error, vec![Restore, ConfirmManual]),
+            (AppState::Idle, vec![PutSpeaker, PrepareAssignment, Restore, EndZoom]),
+            (AppState::SpeakerOnTv, vec![EndSpeech, ShowImage, Restore, EndZoom]),
+            (AppState::ImageShown, vec![HideImage, Restore, EndZoom]),
+            (AppState::AssignmentPreparing, vec![CancelAssignment, StartAssignment, Restore, EndZoom]),
+            (AppState::AssignmentLive, vec![EndAssignment, Restore, EndZoom]),
+            (AppState::ZoomEnded, vec![PutSpeaker, PrepareAssignment]),
+            (error, vec![Restore, EndZoom, ConfirmManual]),
         ];
         for (state, actions) in expected {
             let accepted: Vec<Action> =

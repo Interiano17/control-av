@@ -8,6 +8,7 @@
 
   let items = $state.raw<CheckItem[] | null>(null);
   let problem = $state<string | null>(null);
+  let fixing = $state(false);
   const failed = $derived(items?.filter((item) => item.status === "problem").length ?? 0);
   const byHand = $derived(items?.some((item) => item.status === "byHand") ?? false);
 
@@ -27,16 +28,31 @@
     }
   }
 
+  /** Only reads OBS and the windows, except this button, which the volunteer presses. */
+  async function openProjector() {
+    fixing = true;
+    problem = null;
+    try {
+      await commands.openProjector();
+      await check();
+    } catch (error) {
+      problem = errorText(error);
+    } finally {
+      fixing = false;
+    }
+  }
+
   void check();
 </script>
 
 <Modal title="Revisar sistema" {onclose}>
   <div aria-live="polite">
     {#if problem}
-      <p class="summary bad">{problem}</p>
-    {:else if !items}
+      <p class="summary bad" role="alert">{problem}</p>
+    {/if}
+    {#if !items && !problem}
       <p class="summary">Revisando…</p>
-    {:else}
+    {:else if items}
       <p class={["summary", failed > 0 ? "bad" : "good"]}>
         {failed === 0
           ? byHand
@@ -52,6 +68,11 @@
               <strong>{item.label}</strong>
               {#if item.source === "simulated"}<span class="muted">{sourceNotes.simulated}</span>{/if}
               <p>{item.detail}</p>
+              {#if item.fix === "openProjector"}
+                <button class="primary fix" disabled={fixing} onclick={openProjector}>
+                  {fixing ? "Abriendo…" : "Abrir proyector"}
+                </button>
+              {/if}
             </div>
           </li>
         {/each}
@@ -95,6 +116,10 @@
 
   li > span {
     font-weight: 700;
+  }
+
+  .fix {
+    margin-top: 6px;
   }
 
   li.good {

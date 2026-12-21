@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::config::WindowRole;
 use crate::machine::sequences::act_and_verify;
+use crate::platform::desk::Placement;
 use crate::platform::PlatformError;
 
 /// Where each window was before the test moved it.
@@ -87,12 +88,7 @@ impl Engine {
                 return Err("Las ventanas solo se prueban cuando el estado es «Todo normal».".into());
             }
             inner.running = Some(RunningStep { label: label.clone(), number: 1, total: 1 });
-            Context {
-                platform: self.platform.clone(),
-                config: inner.config.clone(),
-                assignees: vec![],
-                zoom_placement: Arc::default(),
-            }
+            self.context(inner.config.clone())
         };
         self.emit();
 

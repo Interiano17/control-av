@@ -80,6 +80,8 @@ pub enum PlatformError {
     ObsOutdated,
     #[error("OBS no tiene una escena llamada \"{0}\".")]
     SceneNotFound(String),
+    #[error("La escena \"{scene}\" de OBS no tiene una fuente llamada \"{name}\".")]
+    SourceNotFound { scene: String, name: String },
     #[error("No se encontró la ventana: {0}.")]
     WindowNotFound(String),
     #[error("Hay {count} ventanas que coinciden: {titles}. Cierra la que sobra, o cambia en Configuración cómo reconocerla.")]
@@ -131,6 +133,23 @@ pub struct WindowInfo {
     pub always_on_top: bool,
 }
 
+/// A screen as OBS numbers it. Its numbers are not the ones of Windows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObsMonitor {
+    pub index: u32,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// The window that a window capture of OBS looks for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureTarget {
+    pub title: String,
+    /// "El título debe coincidir", so it never takes another window of the same program.
+    pub by_title: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Participant {
@@ -150,6 +169,16 @@ pub trait Obs: Send + Sync {
     async fn scenes(&self) -> Result<Vec<String>>;
     async fn current_scene(&self) -> Result<String>;
     async fn set_scene(&self, name: &str) -> Result<()>;
+    /// Names of the sources of a scene, as OBS lists them.
+    async fn sources(&self, scene: &str) -> Result<Vec<String>>;
+    /// Whether a source is shown in a scene. Fails if the scene has it more than once.
+    async fn source_shown(&self, scene: &str, source: &str) -> Result<bool>;
+    async fn show_source(&self, scene: &str, source: &str, shown: bool) -> Result<()>;
+    async fn monitors(&self) -> Result<Vec<ObsMonitor>>;
+    /// Opens a full screen projector of a scene. OBS cannot close it: `WindowManager` does.
+    async fn open_projector(&self, scene: &str, monitor: u32) -> Result<()>;
+    /// What a window capture looks for, or `None` if that source is something else. Only reads.
+    async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>>;
 }
 
 #[async_trait]
@@ -165,6 +194,8 @@ pub trait WindowManager: Send + Sync {
     async fn list(&self) -> Result<Vec<WindowInfo>>;
     /// Fails if there are several. The app never picks one by itself.
     async fn find(&self, pattern: &WindowPattern) -> Result<Option<WindowRef>>;
+    /// Every one that matches, to know whether there is any doubt.
+    async fn find_all(&self, pattern: &WindowPattern) -> Result<Vec<WindowRef>>;
     async fn placement(&self, window: &WindowRef) -> Result<Placement>;
     /// The window that is seen on one screen.
     async fn topmost_on(&self, display: &Display) -> Result<Option<WindowRef>>;
@@ -175,6 +206,15 @@ pub trait WindowManager: Send + Sync {
     async fn restore(&self, window: &WindowRef, placement: &Placement, guard: &TimerGuard) -> Result<()>;
     /// Changes the title of a window. Only for the second one of Zoom.
     async fn rename(&self, window: &WindowRef, title: &str, guard: &TimerGuard) -> Result<()>;
+    /// Asks a projector of OBS to close, as pressing Esc on it. Refuses unless, read again right
+    /// before, it still matches `pattern` and covers `display`.
+    async fn close_projector(
+        &self,
+        window: &WindowRef,
+        pattern: &WindowPattern,
+        display: &Display,
+        guard: &TimerGuard,
+    ) -> Result<()>;
 }
 
 #[async_trait]

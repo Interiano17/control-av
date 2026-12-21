@@ -3,14 +3,19 @@
 use super::*;
 use crate::checks::CheckStatus;
 use crate::config::ShortcutConfig;
-use crate::platform::mock::{Fault, FaultKind, MockSystem, SimulatorChange};
+use crate::platform::mock::{display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_OBS};
 use crate::platform::{Shortcuts, Source};
 use crate::storage::test_dir;
 
 const JW: &str = "JW Library multimedia (simulado)";
-const SPEAKER: &str = "Zoom segunda (simulado)";
 const ZOOM: &str = "Zoom principal (simulado)";
 const SPEAKER_RENAMED: &str = "Zoom segunda (simulado) - Teles";
+/// What the projector shows on the TVs.
+const SHOWS_JW: &str = "Proyector: JW Library (captura)";
+const SHOWS_SPEAKER: &str = "Proyector: Zoom segunda (captura)";
+const SHOWS_ASSIGNMENT: &str = "Proyector: Zoom principal (captura)";
+/// What changes a window, as opposed to OBS or Zoom.
+const WINDOW_CHANGES: [&str; 6] = ["raise", "move_to", "restore", "rename", "close_projector", "open_projector"];
 
 struct Lab {
     engine: Arc<Engine>,
@@ -74,6 +79,7 @@ impl Lab {
                 self.run(Action::PutSpeaker).await;
                 self.run(Action::ShowImage).await;
             }
+            Mode::ZoomEnded => self.run(Action::EndZoom).await,
             Mode::AssignmentPreparing | Mode::AssignmentLive => {
                 self.camera("jose", true);
                 self.camera("maria", true);
@@ -89,19 +95,41 @@ impl Lab {
 
     fn assert_normal(&self) {
         assert_eq!(self.state(), AppState::Idle);
+        assert_eq!(self.on_tv(), SHOWS_JW);
+        self.assert_calm();
+    }
+
+    /// As it stays for the rest of the meeting: JW Library itself, without projector.
+    fn assert_zoom_ended(&self) {
+        assert_eq!(self.state(), AppState::ZoomEnded);
         assert_eq!(self.on_tv(), JW);
+        assert!(!self.system.simulator_state().projector_open);
+        self.assert_calm();
+    }
+
+    fn assert_calm(&self) {
         assert_eq!(self.scene(), "Discursante");
         assert!(self.system.spotlighted().is_empty());
         assert_eq!(self.system.main_zoom_placement().display, 1);
         assert!(self.engine.snapshot().slots.is_empty());
     }
+
+    fn check(&self, items: &[CheckItem], label: &str) -> (CheckStatus, String) {
+        let item = items.iter().find(|item| item.label == label).unwrap_or_else(|| panic!("{label}"));
+        (item.status, item.detail.clone())
+    }
+
+    fn changes_to_windows(&self) -> Vec<Change> {
+        let changes = self.system.take_changes();
+        changes.into_iter().filter(|change| WINDOW_CHANGES.contains(&change.what)).collect()
+    }
 }
 
-const MODES: [Mode; 5] =
-    [Mode::Idle, Mode::SpeakerOnTv, Mode::ImageShown, Mode::AssignmentPreparing, Mode::AssignmentLive];
+const MODES: [Mode; 6] =
+    [Mode::Idle, Mode::SpeakerOnTv, Mode::ImageShown, Mode::AssignmentPreparing, Mode::AssignmentLive, Mode::ZoomEnded];
 
 /// Every button that runs steps, with the state it starts from.
-const SEQUENCES: [(Mode, Action); 8] = [
+const SEQUENCES: [(Mode, Action); 11] = [
     (Mode::Idle, Action::PutSpeaker),
     (Mode::SpeakerOnTv, Action::ShowImage),
     (Mode::ImageShown, Action::HideImage),
@@ -110,21 +138,25 @@ const SEQUENCES: [(Mode, Action); 8] = [
     (Mode::AssignmentLive, Action::EndAssignment),
     (Mode::ImageShown, Action::Restore),
     (Mode::AssignmentLive, Action::Restore),
+    (Mode::ImageShown, Action::EndZoom),
+    (Mode::AssignmentLive, Action::EndZoom),
+    // It opens the projector again.
+    (Mode::ZoomEnded, Action::PutSpeaker),
 ];
 
 #[tokio::test(start_paused = true)]
 async fn case_one_shows_and_hides_an_image() {
     let lab = Lab::new();
     lab.run(Action::PutSpeaker).await;
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SPEAKER));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
 
     lab.run(Action::ShowImage).await;
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::ImageShown, JW));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::ImageShown, SHOWS_JW));
     assert_eq!(lab.scene(), "Audio y video");
     assert_eq!(lab.system.spotlighted(), ["own"]);
 
     lab.run(Action::HideImage).await;
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SPEAKER));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
     assert_eq!(lab.scene(), "Discursante");
     assert!(lab.system.spotlighted().is_empty());
 
@@ -146,23 +178,26 @@ async fn case_two_runs_an_assignment_for_two() {
     assert!(lab.engine.snapshot().allowed.contains(&Action::StartAssignment));
 
     lab.run(Action::StartAssignment).await;
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::AssignmentLive, ZOOM));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::AssignmentLive, SHOWS_ASSIGNMENT));
     assert_eq!(lab.system.spotlighted(), ["jose", "maria"]);
 
     lab.run(Action::EndAssignment).await;
     lab.assert_normal();
-    assert_eq!(lab.system.main_zoom_placement(), before);
+    assert_eq!(lab.system.main_zoom_placement(), before, "no window moves");
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_assignment_for_one_can_use_the_second_window() {
     let mut config = Config::simulated();
     config.zoom.assignment_window = crate::config::ZoomWindow::Second;
+    config.obs.sources.assignment = config.obs.sources.speaker.clone();
     let lab = Lab::with_config(config);
+    let items = lab.engine.check_system().await;
+    assert_eq!(lab.check(&items, "Capturas de Zoom en OBS").0, CheckStatus::Ok);
     lab.camera("jose", true);
     lab.engine.prepare(&["José".into(), " ".into()]).await.unwrap();
     lab.run(Action::StartAssignment).await;
-    assert_eq!((lab.on_tv().as_str(), lab.system.spotlighted()), (SPEAKER_RENAMED, vec!["jose".to_string()]));
+    assert_eq!((lab.on_tv().as_str(), lab.system.spotlighted()), (SHOWS_SPEAKER, vec!["jose".to_string()]));
     lab.run(Action::EndAssignment).await;
     lab.assert_normal();
 }
@@ -214,8 +249,12 @@ async fn every_failure_stops_the_sequence_and_explains_it() {
                 let AppState::Error { step, message, remaining, target: manual } = lab.state() else {
                     // Doing nothing is harmless when that change was not needed, for example setting the
                     // scene that was already on. It only counts if everything really ended in place.
-                    assert_eq!((kind, target), (FaultKind::NoEffect, Mode::Idle), "{case}");
-                    lab.assert_normal();
+                    assert_eq!(kind, FaultKind::NoEffect, "{case}");
+                    match target {
+                        Mode::Idle => lab.assert_normal(),
+                        Mode::ZoomEnded => lab.assert_zoom_ended(),
+                        _ => panic!("{case}: it should have failed"),
+                    }
                     continue;
                 };
                 assert_eq!(manual, target, "{case}");
@@ -228,7 +267,7 @@ async fn every_failure_stops_the_sequence_and_explains_it() {
                 }
                 let snapshot = lab.engine.snapshot();
                 assert_eq!(snapshot.running, None, "{case}");
-                assert_eq!(snapshot.allowed, [Action::Restore, Action::ConfirmManual], "{case}");
+                assert_eq!(snapshot.allowed, [Action::Restore, Action::EndZoom, Action::ConfirmManual], "{case}");
                 assert_eq!(snapshot.log[0].level, LogLevel::Error, "{case}");
 
                 // Either way out must work.
@@ -256,7 +295,8 @@ async fn restore_works_after_any_failure() {
 
 #[tokio::test(start_paused = true)]
 async fn restore_works_from_every_state() {
-    for mode in MODES {
+    // After "Terminar con Zoom" there is nothing to restore.
+    for mode in MODES.into_iter().filter(|mode| *mode != Mode::ZoomEnded) {
         let lab = Lab::new();
         lab.go_to(mode).await;
         lab.run(Action::Restore).await;
@@ -281,7 +321,8 @@ async fn a_double_click_runs_once() {
     let lab = Lab::new();
     let (first, second) = tokio::join!(lab.engine.run(Action::PutSpeaker), lab.engine.run(Action::PutSpeaker));
     assert!(first.is_ok() && second.is_err());
-    assert_eq!(lab.system.take_changes().len(), 1);
+    // One shown and one hidden.
+    assert_eq!(lab.system.take_changes().len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -293,7 +334,7 @@ async fn the_interface_sees_progress_with_every_button_disabled() {
     let seen = lab.seen.lock().unwrap();
     let progress: Vec<_> =
         seen.iter().filter_map(|shot| shot.running.as_ref().map(|step| (step.number, step.total))).collect();
-    assert_eq!(progress, [(1, 3), (2, 3), (3, 3)]);
+    assert_eq!(progress, [(1, 4), (2, 4), (3, 4), (4, 4)]);
     assert!(seen.iter().filter(|shot| shot.running.is_some()).all(|shot| shot.allowed.is_empty()));
     assert_eq!(seen.last().unwrap().state, AppState::ImageShown);
 }
@@ -336,11 +377,14 @@ async fn the_system_check_reports_each_problem() {
             "Pantallas",
             "OBS",
             "Escenas de OBS",
+            "Fuentes del proyector",
+            // Without the TVs it cannot be on them.
+            "Proyector de OBS",
             "Reunión de Zoom",
             "Nuestra cámara en Zoom",
-            // Without the TVs it cannot be on them.
             "Segunda ventana de Zoom",
-            "Ventana multimedia de JW Library"
+            "Ventana multimedia de JW Library",
+            "Capturas de Zoom en OBS",
         ]
     );
     let health = lab.engine.snapshot().health;
@@ -353,7 +397,7 @@ async fn settings_survive_a_restart() {
     let system = MockSystem::new(Duration::ZERO);
     let open = || Engine::new(system.platform(), &dir, Config::simulated(), |_| {});
     let mut config = Config::simulated();
-    config.obs.tv_scene = "Partes".into();
+    config.obs.image_scene = "Partes".into();
     let engine = open();
     engine.save_config(config.clone()).await.unwrap();
     engine.save_assignment(&["Ana".into()]).unwrap();
@@ -535,14 +579,14 @@ async fn case_one_works_with_zoom_by_hand() {
     assert_eq!(task(), None);
 
     lab.run(Action::ShowImage).await;
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::ImageShown, JW));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::ImageShown, SHOWS_JW));
     assert_eq!(lab.scene(), "Audio y video");
     assert!(task().unwrap().contains("destaca nuestra cámara"));
     assert!(lab.system.spotlighted().is_empty(), "the app must not touch Zoom");
 
     // Taking the image down does not depend on having confirmed.
     lab.run(Action::HideImage).await;
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SPEAKER));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
     assert!(task().unwrap().contains("quita el destacado"));
 
     // A button that has nothing to do with Zoom does not hide what is still pending.
@@ -570,7 +614,10 @@ async fn a_failure_also_lists_what_is_done_by_hand_in_zoom() {
     lab.system.simulate(SimulatorChange::ObsConnected { on: false });
     lab.run(Action::ShowImage).await;
     let AppState::Error { remaining, .. } = lab.state() else { panic!("it should fail") };
-    assert_eq!(remaining, ["Cambiar OBS a la escena de las teles", "Destacar nuestra cámara en Zoom"]);
+    assert_eq!(
+        remaining,
+        ["Mostrar JW Library en las teles", "Cambiar OBS a la escena con la imagen", "Destacar nuestra cámara en Zoom"]
+    );
     // The list already says it.
     assert_eq!(lab.engine.snapshot().zoom_task, None);
     lab.run(Action::ConfirmManual).await;
@@ -617,12 +664,13 @@ async fn obs_can_go_away_and_come_back() {
 async fn without_the_timer_settings_no_button_moves_a_window() {
     let mut config = Config::simulated();
     config.timer.program.clear();
-    for (mode, action) in [(Mode::Idle, Action::PutSpeaker), (Mode::Idle, Action::Restore)] {
+    for (projector, action) in [(true, Action::EndZoom), (false, Action::PutSpeaker), (false, Action::Restore)] {
         let lab = Lab::with_config(config.clone());
-        lab.go_to(mode).await;
+        lab.system.simulate(SimulatorChange::ProjectorOpen { on: projector });
         lab.run(action).await;
-        assert!(matches!(lab.state(), AppState::Error { message, .. } if message.contains("timer")));
-        assert!(lab.system.take_changes().is_empty());
+        let state = lab.state();
+        assert!(matches!(&state, AppState::Error { message, .. } if message.contains("timer")), "{action:?} {state:?}");
+        assert!(lab.changes_to_windows().is_empty(), "{action:?}");
     }
     let items = Lab::with_config(config).engine.check_system().await;
     let timer = items.iter().find(|item| item.label == "Timer").unwrap();
@@ -644,6 +692,8 @@ async fn windows_can_be_tested_one_by_one_in_the_trial_app() {
     use window_test::WindowTest::{MoveToTv, PutBack, Raise};
 
     let lab = Lab::with_zoom_by_hand();
+    // They are the way of the TVs without the projector, kept in case it fails at the congregation.
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
     let before = lab.system.main_zoom_placement();
     assert!(lab.engine.test_window(ZoomMain, PutBack).await.is_err(), "nothing was moved yet");
     for test in [MoveToTv, MoveToTv, Raise] {
@@ -653,7 +703,7 @@ async fn windows_can_be_tested_one_by_one_in_the_trial_app() {
     lab.engine.test_window(ZoomMain, PutBack).await.unwrap();
     assert_eq!(lab.system.main_zoom_placement(), before);
     lab.engine.test_window(JwMedia, Raise).await.unwrap();
-    lab.assert_normal();
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::Idle, JW));
 
     for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
         lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
@@ -689,9 +739,9 @@ async fn the_second_zoom_window_keeps_its_title() {
     lab.engine.refresh().await;
     assert_eq!(renames(&lab), 1, "only when it is needed");
 
-    // The buttons find it with the new title, and Zoom may open it again with the old one.
+    // Zoom may open it again with the old one.
     lab.run(Action::PutSpeaker).await;
-    assert_eq!(lab.on_tv(), SPEAKER_RENAMED);
+    assert_eq!(lab.on_tv(), SHOWS_SPEAKER);
     lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
     lab.engine.refresh().await;
     assert_eq!((renames(&lab), title_problem(&lab)), (0, None), "one window alone is not a problem");
@@ -829,4 +879,154 @@ async fn shortcuts_change_when_the_settings_are_saved() {
     engine.save_config(config.clone()).await.unwrap();
     assert_eq!(shortcuts.applied.lock().unwrap().last(), Some(&config.shortcuts));
     assert_eq!(engine.snapshot().warning, None);
+}
+
+/// Another projector of OBS, on a screen or filling it.
+fn projector(id: u64, on: u32) -> crate::platform::desk::OpenWindow {
+    let window = floating(id, "Proyector - Fuente: Teles", SIMULATED_OBS, display(on).area());
+    crate::platform::desk::OpenWindow { topmost: true, ..window }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_zoom_leaves_jw_library_without_the_projector() {
+    let lab = Lab::new();
+    lab.go_to(Mode::ImageShown).await;
+    lab.run(Action::EndZoom).await;
+    lab.assert_zoom_ended();
+    let changes = lab.system.take_changes();
+    let closed: Vec<_> = changes.iter().filter(|change| change.what == "close_projector").collect();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].displays, [4]);
+    assert_eq!(lab.engine.snapshot().allowed, [Action::PutSpeaker, Action::PrepareAssignment]);
+
+    // Zoom may be needed again: the projector comes back on the TVs, by their place and not their number.
+    lab.run(Action::PutSpeaker).await;
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
+    let opened: Vec<_> =
+        lab.system.take_changes().into_iter().filter(|change| change.what == "open_projector").collect();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].displays, [4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_projector_is_opened_only_when_it_is_missing() {
+    let lab = Lab::new();
+    lab.run(Action::PutSpeaker).await;
+    assert!(lab.changes_to_windows().is_empty(), "it was already open");
+
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    lab.run(Action::EndSpeech).await;
+    lab.assert_normal();
+    assert_eq!(lab.changes_to_windows().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_any_doubt_no_projector_is_opened_or_closed() {
+    // One somewhere else and none on the TVs: maybe OBS put it on the wrong screen.
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    lab.system.open_window(projector(20, 2));
+    lab.run(Action::PutSpeaker).await;
+    assert!(matches!(lab.state(), AppState::Error { message, .. } if message.contains("pantalla 2")));
+    assert!(lab.changes_to_windows().is_empty());
+
+    // Two on the TVs: the app does not know which one to close.
+    let lab = Lab::new();
+    lab.system.open_window(projector(20, 4));
+    lab.run(Action::PutSpeaker).await;
+    assert!(matches!(lab.state(), AppState::Error { message, .. } if message.contains("2 proyectores")));
+    lab.run(Action::EndZoom).await;
+    assert!(matches!(lab.state(), AppState::Error { step, .. } if step == "Cerrar el proyector de OBS"));
+    assert!(lab.changes_to_windows().is_empty());
+    assert!(lab.system.simulator_state().projector_open);
+
+    // One on the TVs and another elsewhere: the TVs work, the check warns, and only the one of the TVs closes.
+    let lab = Lab::new();
+    lab.system.open_window(projector(20, 2));
+    lab.run(Action::PutSpeaker).await;
+    assert_eq!(lab.on_tv(), SHOWS_SPEAKER);
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, "Proyector de OBS");
+    assert!(status == CheckStatus::Problem && detail.contains("pantalla 2"), "{detail}");
+    lab.run(Action::EndZoom).await;
+    lab.assert_zoom_ended();
+    assert_eq!(lab.engine.windows().await.unwrap().iter().filter(|window| window.display == Some(2)).count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_offers_to_open_the_projector() {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    let items = lab.engine.check_system().await;
+    let item = items.iter().find(|item| item.label == "Proyector de OBS").unwrap();
+    assert_eq!((item.status, item.fix), (CheckStatus::Problem, Some(crate::checks::CheckFix::OpenProjector)));
+
+    lab.engine.open_projector().await.unwrap();
+    assert_eq!(lab.on_tv(), SHOWS_JW);
+    assert_eq!(lab.engine.snapshot().log[0].level, LogLevel::Ok);
+    let items = lab.engine.check_system().await;
+    assert_eq!(lab.check(&items, "Proyector de OBS"), (CheckStatus::Ok, "Abierto en las teles".into()));
+    lab.system.take_changes();
+    lab.engine.open_projector().await.unwrap();
+    assert!(lab.changes_to_windows().is_empty(), "never a second one");
+
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 0 }) });
+    assert!(lab.engine.open_projector().await.is_err());
+    assert_eq!(lab.engine.snapshot().log[0].level, LogLevel::Error);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_reads_what_each_zoom_capture_looks_for() {
+    let mut config = Config::simulated();
+    config.windows.zoom_second_title = "Otro título".into();
+    let lab = Lab::with_config(config);
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, "Capturas de Zoom en OBS");
+    assert!(status == CheckStatus::Problem && detail.contains("debe buscar «Otro título»"), "{detail}");
+
+    let mut config = Config::simulated();
+    config.zoom.assignment_window = crate::config::ZoomWindow::Second;
+    let lab = Lab::with_config(config);
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, "Capturas de Zoom en OBS");
+    assert!(status == CheckStatus::Problem && detail.contains(ZOOM) && detail.contains(SPEAKER_RENAMED), "{detail}");
+    assert!(lab.system.take_changes().iter().all(|change| change.what == "rename"), "it only reads OBS");
+
+    let mut config = Config::simulated();
+    config.obs.sources.speaker = "Otra".into();
+    let lab = Lab::with_config(config);
+    let items = lab.engine.check_system().await;
+    assert_eq!(lab.check(&items, "Fuentes del proyector").0, CheckStatus::Problem);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_the_app_with_the_projector_open_asks_first() {
+    use super::{CloseAnswer, Closing};
+
+    let lab = Lab::new();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    assert!(lab.engine.snapshot().close_question);
+    assert_eq!(lab.engine.answer_close(CloseAnswer::Cancel).await, Ok(false));
+    assert!(!lab.engine.snapshot().close_question);
+    assert!(lab.system.take_changes().is_empty(), "nothing without asking");
+
+    // If a step fails the app stays open, so the volunteer sees which one.
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    assert_eq!(lab.engine.answer_close(CloseAnswer::EndZoom).await, Ok(false));
+    assert!(matches!(lab.state(), AppState::Error { target: Mode::ZoomEnded, .. }));
+
+    lab.run(Action::Restore).await;
+    assert_eq!(lab.engine.answer_close(CloseAnswer::EndZoom).await, Ok(true));
+    lab.assert_zoom_ended();
+    assert_eq!(lab.engine.request_close().await, Closing::Now);
+    assert!(!lab.engine.snapshot().close_question);
+
+    // Once the volunteer said to leave it open, closing does not ask again.
+    let lab = Lab::new();
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    assert_eq!(lab.engine.answer_close(CloseAnswer::LeaveOpen).await, Ok(true));
+    assert_eq!(lab.engine.request_close().await, Closing::Now);
+    assert!(lab.system.take_changes().is_empty(), "nothing without asking");
 }

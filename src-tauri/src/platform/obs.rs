@@ -7,8 +7,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use obws::client::{Client, ConnectConfig, HandshakeError, DEFAULT_BROADCAST_CAPACITY};
 use obws::error::Error;
+use obws::requests::scene_items::SetEnabled;
+use obws::requests::ui::{Location, OpenSourceProjector};
 use obws::requests::EventSubscription;
+use obws::responses::scene_items::SceneItem;
 use obws::responses::{StatusCode, WebSocketCloseCode};
+use serde_json::Value;
 use tokio::time::timeout;
 
 use super::*;
@@ -113,6 +117,26 @@ async fn answer<T>(request: impl Future<Output = obws::error::Result<T>>) -> std
     }
 }
 
+/// Kind of the window capture of OBS on Windows.
+const WINDOW_CAPTURE: &str = "window_capture";
+/// "El título debe coincidir" in "Coincidencia de ventana". Without the setting OBS uses 0, the class.
+const PRIORITY_TITLE: i64 = 1;
+
+/// What a window capture looks for. OBS keeps the window as `title:class:program`, and writes `#` as
+/// `#22` and `:` as `#3A` inside each part.
+fn capture_target(kind: &str, settings: &Value) -> Option<CaptureTarget> {
+    if kind != WINDOW_CAPTURE {
+        return None;
+    }
+    let window = settings["window"].as_str().unwrap_or_default();
+    let parts: Vec<&str> = window.split(':').collect();
+    let title = match parts.as_slice() {
+        [title, _, _] => title.replace("#3A", ":").replace("#22", "#"),
+        _ => String::new(),
+    };
+    Some(CaptureTarget { title, by_title: settings["priority"].as_i64().unwrap_or(0) == PRIORITY_TITLE })
+}
+
 impl ObsWebSocket {
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -129,6 +153,37 @@ impl ObsWebSocket {
 
     fn connected_to(&self, address: &Address) -> bool {
         self.client().is_ok() && self.connection().client.as_ref().is_some_and(|(current, _)| current == address)
+    }
+
+    /// Asking first gives a clear message, and avoids guessing what each OBS error means.
+    async fn check_scene(&self, scene: &str) -> Result<()> {
+        if self.scenes().await?.iter().any(|known| known == scene) {
+            Ok(())
+        } else {
+            Err(PlatformError::SceneNotFound(scene.into()))
+        }
+    }
+
+    /// Top of the list in OBS first.
+    async fn items(&self, scene: &str) -> Result<Vec<SceneItem>> {
+        self.check_scene(scene).await?;
+        let client = self.client()?;
+        let mut items = answer(client.scene_items().list(scene.into())).await?;
+        items.sort_by_key(|item| std::cmp::Reverse(item.index));
+        Ok(items)
+    }
+
+    /// The same source twice in a scene would leave a doubt about which one to show.
+    async fn item_id(&self, scene: &str, source: &str) -> Result<i64> {
+        let items = self.items(scene).await?;
+        let mut found = items.iter().filter(|item| item.source_name == source);
+        match (found.next(), found.next()) {
+            (Some(item), None) => Ok(item.id),
+            (Some(_), Some(_)) => Err(PlatformError::Other(format!(
+                "La fuente \"{source}\" está más de una vez en la escena \"{scene}\" de OBS. Deja solo una."
+            ))),
+            (None, _) => Err(PlatformError::SourceNotFound { scene: scene.into(), name: source.into() }),
+        }
     }
 }
 
@@ -181,12 +236,52 @@ impl Obs for ObsWebSocket {
     }
 
     async fn set_scene(&self, name: &str) -> Result<()> {
-        // Asking first gives a clear message, and avoids guessing what each OBS error means.
-        if !self.scenes().await?.iter().any(|scene| scene == name) {
-            return Err(PlatformError::SceneNotFound(name.into()));
-        }
+        self.check_scene(name).await?;
         let client = self.client()?;
         answer(client.scenes().set_current_program_scene(name)).await
+    }
+
+    async fn sources(&self, scene: &str) -> Result<Vec<String>> {
+        Ok(self.items(scene).await?.into_iter().map(|item| item.source_name).collect())
+    }
+
+    async fn source_shown(&self, scene: &str, source: &str) -> Result<bool> {
+        let id = self.item_id(scene, source).await?;
+        let client = self.client()?;
+        answer(client.scene_items().enabled(scene.into(), id)).await
+    }
+
+    async fn show_source(&self, scene: &str, source: &str, shown: bool) -> Result<()> {
+        let id = self.item_id(scene, source).await?;
+        let client = self.client()?;
+        answer(client.scene_items().set_enabled(SetEnabled { scene: scene.into(), item_id: id, enabled: shown })).await
+    }
+
+    async fn monitors(&self) -> Result<Vec<ObsMonitor>> {
+        let client = self.client()?;
+        let monitors = answer(client.ui().list_monitors()).await?;
+        Ok(monitors
+            .into_iter()
+            .map(|monitor| ObsMonitor {
+                index: monitor.index,
+                name: monitor.name,
+                x: monitor.position.x,
+                y: monitor.position.y,
+            })
+            .collect())
+    }
+
+    async fn open_projector(&self, scene: &str, monitor: u32) -> Result<()> {
+        self.check_scene(scene).await?;
+        let location = Some(Location::MonitorIndex(monitor as i32));
+        let client = self.client()?;
+        answer(client.ui().open_source_projector(OpenSourceProjector { source: scene.into(), location })).await
+    }
+
+    async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>> {
+        let client = self.client()?;
+        let input = answer(client.inputs().settings::<Value>(source.into())).await?;
+        Ok(capture_target(&input.kind, &input.settings))
     }
 }
 

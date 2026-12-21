@@ -2,11 +2,13 @@
 
 use std::time::Duration;
 
+use tokio::time::timeout;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::config::{Config, WindowPattern, WindowRole};
-use crate::machine::sequences::{own_participant, within};
+use crate::config::{Config, TvSource, WindowPattern, WindowRole, ZoomWindow};
+use crate::machine::sequences::{own_participant, within, Context};
 use crate::machine::zoom_windows::second_window;
 use crate::platform::timer_guard::{same_program, TimerGuard};
 use crate::platform::{Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController};
@@ -22,6 +24,13 @@ pub enum CheckStatus {
     ByHand,
 }
 
+/// Something the volunteer can solve from the check itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckFix {
+    OpenProjector,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct CheckItem {
     pub label: String,
@@ -30,6 +39,7 @@ pub struct CheckItem {
     pub status: CheckStatus,
     /// What was found, or what to do about it.
     pub detail: String,
+    pub fix: Option<CheckFix>,
 }
 
 /// Lights in the top bar.
@@ -77,9 +87,14 @@ async fn check_displays(platform: &Platform, config: &Config) -> Result<String> 
     Ok(format!("{expected} conectadas"))
 }
 
+fn other<T>(message: impl Into<String>) -> Result<T> {
+    Err(PlatformError::Other(message.into()))
+}
+
 async fn check_scenes(platform: &Platform, config: &Config) -> Result<String> {
     let scenes = platform.obs.scenes().await?;
-    for wanted in [&config.obs.tv_scene, &config.obs.webcam_scene] {
+    let obs = &config.obs;
+    for wanted in [&obs.projector_scene, &obs.image_scene, &obs.webcam_scene] {
         if wanted.trim().is_empty() {
             return Err(PlatformError::Other("Falta elegir las escenas en Configuración.".into()));
         }
@@ -88,6 +103,110 @@ async fn check_scenes(platform: &Platform, config: &Config) -> Result<String> {
         }
     }
     Ok("Encontradas".into())
+}
+
+/// The sources that the app shows and hides, chosen and each one once in the scene.
+async fn check_projector_sources(platform: &Platform, config: &Config) -> Result<String> {
+    let scene = config.obs.projector_scene.trim();
+    let wanted: Vec<&str> = TvSource::ALL.iter().map(|source| config.obs.sources.get(*source)).collect();
+    // The one of the assignment is only needed where the app can do assignments.
+    let needed = if platform.zoom.is_some() { &wanted[..] } else { &wanted[..2] };
+    if scene.is_empty() || needed.iter().any(|name| name.is_empty()) {
+        return other("Falta elegir en Configuración la escena del proyector y sus fuentes.");
+    }
+    let sources = platform.obs.sources(scene).await?;
+    for name in wanted.iter().filter(|name| !name.is_empty()) {
+        match sources.iter().filter(|source| source == name).count() {
+            1 => {}
+            0 => return Err(PlatformError::SourceNotFound { scene: scene.into(), name: (*name).into() }),
+            _ => {
+                return other(format!("La fuente «{name}» está más de una vez en la escena «{scene}». Deja solo una."))
+            }
+        }
+    }
+    Ok(format!("En la escena «{scene}»"))
+}
+
+/// Open on the TVs, and only there. If it is missing, the check offers to open it.
+async fn check_projector(platform: &Platform, config: &Config) -> (Result<String>, Option<CheckFix>) {
+    let context = Context { platform: platform.clone(), config: config.clone(), assignees: vec![] };
+    let found = match context.projectors().await {
+        Ok((_, found)) => found,
+        Err(error) => return (Err(error), None),
+    };
+    let scene = config.obs.projector_scene.trim();
+    let elsewhere = || {
+        format!(
+            "Hay un proyector de OBS en {}. Ciérralo con Esc: podría tapar otra pantalla.",
+            found.elsewhere.join(" y ")
+        )
+    };
+    match found.on_tv.as_slice() {
+        [] if found.elsewhere.is_empty() => (other("No está abierto en las teles."), Some(CheckFix::OpenProjector)),
+        [] => (other(format!("{} No hay ninguno en las teles.", elsewhere())), None),
+        [_] if !found.elsewhere.is_empty() => (other(elsewhere()), None),
+        // OBS puts the name of the scene in the title.
+        [window] if !scene.is_empty() && !window.title.contains(scene) => (
+            other(format!(
+                "En las teles hay un proyector «{}», que no es el de la escena «{scene}». Ciérralo con Esc y ábrelo otra vez.",
+                window.title
+            )),
+            None,
+        ),
+        [_] => (Ok("Abierto en las teles".into()), None),
+        several => (other(format!("Hay {} proyectores en las teles. Deja solo uno: cierra los demás con Esc.", several.len())), None),
+    }
+}
+
+/// Each Zoom capture looks for its exact title, so OBS never takes one window for the other.
+async fn check_zoom_captures(platform: &Platform, config: &Config) -> Result<String> {
+    let sources = &config.obs.sources;
+    let second = config.windows.zoom_second_title.trim();
+    let (speaker, assignment) = (sources.get(TvSource::Speaker), sources.get(TvSource::Assignment));
+    if speaker.is_empty() || second.is_empty() {
+        return other(
+            "Falta elegir en Configuración la fuente del discursante y el título de la segunda ventana de Zoom.",
+        );
+    }
+    let mut wanted = vec![(speaker, second.to_string())];
+    if !assignment.is_empty() && assignment != speaker {
+        let title = match config.zoom.assignment_window {
+            ZoomWindow::Second => second.to_string(),
+            ZoomWindow::Main => {
+                let pattern = config.windows.pattern(WindowRole::ZoomMain);
+                let main = if pattern.is_empty() { None } else { platform.windows.find(&pattern).await? };
+                match main {
+                    Some(main) => main.title,
+                    None => {
+                        return other(format!(
+                            "No se puede revisar «{assignment}»: no se encontró la ventana principal de Zoom."
+                        ));
+                    }
+                }
+            }
+        };
+        wanted.push((assignment, title));
+    }
+    let mut found = vec![];
+    for (source, title) in wanted {
+        match platform.obs.window_capture(source).await? {
+            None => return other(format!("La fuente «{source}» no es una captura de ventana.")),
+            Some(target) if !target.by_title => {
+                return other(format!(
+                    "En la fuente «{source}» de OBS, elige «El título debe coincidir» en «Coincidencia de ventana»."
+                ));
+            }
+            // OBS does not mind uppercase.
+            Some(target) if target.title.to_lowercase() != title.to_lowercase() => {
+                return other(format!(
+                    "La fuente «{source}» busca la ventana «{}» y debe buscar «{title}». Elígela otra vez en OBS.",
+                    target.title
+                ));
+            }
+            Some(_) => found.push(format!("«{source}» busca «{title}»")),
+        }
+    }
+    Ok(found.join(", "))
 }
 
 /// `closed` is what to say when it is not there.
@@ -161,11 +280,17 @@ fn item(label: &str, source: Source, result: Result<String>) -> CheckItem {
         Ok(detail) => (CheckStatus::Ok, detail),
         Err(error) => (CheckStatus::Problem, error.to_string()),
     };
-    CheckItem { label: label.into(), source, status, detail }
+    CheckItem { label: label.into(), source, status, detail, fix: None }
 }
 
 fn by_hand(label: &str, detail: &str) -> CheckItem {
-    CheckItem { label: label.into(), source: Source::ByHand, status: CheckStatus::ByHand, detail: detail.into() }
+    CheckItem {
+        label: label.into(),
+        source: Source::ByHand,
+        status: CheckStatus::ByHand,
+        detail: detail.into(),
+        fix: None,
+    }
 }
 
 async fn check_meeting(zoom: &dyn ZoomController) -> Result<String> {
@@ -206,7 +331,11 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
         item("Timer", sources.windows, within(LIMIT, check_timer(platform, config)).await),
         item("OBS", sources.obs, within(LIMIT, obs).await),
         item("Escenas de OBS", sources.obs, within(LIMIT, check_scenes(platform, config)).await),
+        item("Fuentes del proyector", sources.obs, within(LIMIT, check_projector_sources(platform, config)).await),
     ];
+    let (projector, fix) =
+        timeout(LIMIT, check_projector(platform, config)).await.unwrap_or_else(|_| (other("No hubo respuesta."), None));
+    items.push(CheckItem { fix, ..item("Proyector de OBS", sources.windows, projector) });
     if let Some(zoom) = &platform.zoom {
         let participants = check_window(
             platform,
@@ -239,6 +368,7 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
             within(LIMIT, check_second_zoom_window(platform, config)).await,
         ),
         item("Ventana multimedia de JW Library", sources.windows, within(LIMIT, jw).await),
+        item("Capturas de Zoom en OBS", sources.obs, within(LIMIT, check_zoom_captures(platform, config)).await),
     ]);
     items
 }

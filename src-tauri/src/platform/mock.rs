@@ -37,10 +37,22 @@ pub struct Change {
     pub displays: Vec<u32>,
 }
 
+/// A source in a scene, shown or hidden.
+struct Item {
+    scene: String,
+    source: String,
+    shown: bool,
+}
+
 struct World {
     obs_connected: bool,
     scenes: Vec<String>,
     scene: String,
+    items: Vec<Item>,
+    /// Window captures and the window each one looks for.
+    captures: Vec<(String, CaptureTarget)>,
+    /// Scene of the projector, while it is open.
+    projected: Option<String>,
     desk: Desk,
     kept: Kept,
     in_meeting: bool,
@@ -58,6 +70,7 @@ pub struct SimulatorState {
     pub tv_connected: bool,
     pub jw_open: bool,
     pub second_window_open: bool,
+    pub projector_open: bool,
     pub scene: String,
     pub on_tv: String,
     pub participants: Vec<Participant>,
@@ -72,6 +85,7 @@ pub enum SimulatorChange {
     TvConnected { on: bool },
     JwOpen { on: bool },
     SecondWindowOpen { on: bool },
+    ProjectorOpen { on: bool },
     Camera { id: String, on: bool },
     Fault { fault: Option<Fault> },
 }
@@ -85,7 +99,13 @@ const TV: u32 = 4;
 const JW_WINDOW: u64 = 1;
 const SECOND_WINDOW: u64 = 2;
 const MAIN_WINDOW: u64 = 3;
+const PROJECTOR_WINDOW: u64 = 6;
 pub const SIMULATED_ZOOM: &str = "Zoom (simulado)";
+pub const SIMULATED_OBS: &str = "OBS (simulado)";
+pub const SIMULATED_PROJECTOR_SCENE: &str = "Teles";
+pub const SIMULATED_JW_SOURCE: &str = "JW Library (captura)";
+pub const SIMULATED_SPEAKER_SOURCE: &str = "Zoom segunda (captura)";
+pub const SIMULATED_ASSIGNMENT_SOURCE: &str = "Zoom principal (captura)";
 /// The same one for both meeting windows, as in the real Zoom.
 pub const SIMULATED_MEETING_CLASS: &str = "ReunionSimulada";
 /// Only the main window owns one of these.
@@ -103,6 +123,12 @@ fn second_window() -> OpenWindow {
 
 fn meeting(window: OpenWindow) -> OpenWindow {
     OpenWindow { class_name: SIMULATED_MEETING_CLASS.into(), ..window }
+}
+
+/// A full screen projector of OBS: no borders, exactly the screen, always on top.
+fn projector_window(scene: &str, on: &Display) -> OpenWindow {
+    let title = format!("Proyector - Fuente: {scene}");
+    OpenWindow { topmost: true, ..floating(PROJECTOR_WINDOW, &title, SIMULATED_OBS, on.area()) }
 }
 
 pub fn simulated_display_id(index: u32) -> String {
@@ -198,6 +224,11 @@ impl Hands for Desk {
         self.windows[index].title = title.into();
         Ok(())
     }
+
+    fn close(&mut self, id: u64) -> Result<()> {
+        self.windows.remove(self.position(id)?);
+        Ok(())
+    }
 }
 
 impl Desk {
@@ -218,15 +249,31 @@ impl MockSystem {
             spotlighted: false,
         };
         let on = |index: u32, x: i32| Area { x: display(index).x + x, y: 80, width: 900, height: 700 };
+        let item =
+            |source: &str, shown: bool| Item { scene: SIMULATED_PROJECTOR_SCENE.into(), source: source.into(), shown };
+        let capture = |title: &str| CaptureTarget { title: title.into(), by_title: true };
         Arc::new(Self {
             delay,
             world: Mutex::new(World {
                 obs_connected: true,
-                scenes: ["Discursante", "Audio y video", "Lector", "Partes"].map(String::from).to_vec(),
+                scenes: ["Discursante", "Audio y video", "Lector", "Partes", SIMULATED_PROJECTOR_SCENE]
+                    .map(String::from)
+                    .to_vec(),
                 scene: "Discursante".into(),
+                items: vec![
+                    item(SIMULATED_JW_SOURCE, true),
+                    item(SIMULATED_SPEAKER_SOURCE, false),
+                    item(SIMULATED_ASSIGNMENT_SOURCE, false),
+                ],
+                captures: vec![
+                    (SIMULATED_SPEAKER_SOURCE.into(), capture("Zoom segunda (simulado) - Teles")),
+                    (SIMULATED_ASSIGNMENT_SOURCE.into(), capture("Zoom principal (simulado)")),
+                ],
+                projected: Some(SIMULATED_PROJECTOR_SCENE.into()),
                 desk: Desk {
                     displays: (1..=4).map(display).collect(),
                     windows: vec![
+                        projector_window(SIMULATED_PROJECTOR_SCENE, &display(TV)),
                         jw_window(),
                         second_window(),
                         meeting(floating(MAIN_WINDOW, "Zoom principal (simulado)", SIMULATED_ZOOM, on(1, 40))),
@@ -307,8 +354,9 @@ impl MockSystem {
             tv_connected: world.desk.displays.iter().any(|display| display.index == TV),
             jw_open: world.desk.windows.iter().any(|window| window.id == JW_WINDOW),
             second_window_open: world.desk.windows.iter().any(|window| window.id == SECOND_WINDOW),
+            projector_open: world.projector().is_some(),
             scene: world.scene.clone(),
-            on_tv: world.desk.shown_on(display(TV).area()).map_or_else(|| "Nada".into(), |window| window.title.clone()),
+            on_tv: world.on_tv(),
             participants: world.participants.clone(),
             fault: world.fault,
         }
@@ -329,6 +377,15 @@ impl MockSystem {
                 world.desk.windows.retain(|window| window.id != JW_WINDOW);
                 if on {
                     world.desk.windows.insert(0, jw_window());
+                }
+            }
+            SimulatorChange::ProjectorOpen { on } => {
+                world.desk.windows.retain(|window| window.id != PROJECTOR_WINDOW);
+                world.projected = None;
+                let tv = world.desk.displays.iter().find(|display| display.index == TV).cloned();
+                if let Some(tv) = tv.filter(|_| on) {
+                    world.desk.windows.insert(0, projector_window(SIMULATED_PROJECTOR_SCENE, &tv));
+                    world.projected = Some(SIMULATED_PROJECTOR_SCENE.into());
                 }
             }
             SimulatorChange::SecondWindowOpen { on } => {
@@ -354,6 +411,12 @@ impl MockSystem {
         std::mem::take(&mut self.world().changes)
     }
 
+    /// Another window, like a second projector somewhere.
+    #[cfg(test)]
+    pub fn open_window(&self, window: OpenWindow) {
+        self.world().desk.windows.insert(0, window);
+    }
+
     #[cfg(test)]
     pub fn spotlighted(&self) -> Vec<String> {
         self.world().participants.iter().filter(|person| person.spotlighted).map(|person| person.id.clone()).collect()
@@ -367,6 +430,63 @@ impl MockSystem {
 }
 
 impl World {
+    fn obs(&self) -> Result<()> {
+        if self.obs_connected {
+            Ok(())
+        } else {
+            Err(PlatformError::ObsDisconnected)
+        }
+    }
+
+    /// The scene being projected, while its window is still there.
+    fn projector(&self) -> Option<&String> {
+        self.projected.as_ref().filter(|_| self.desk.windows.iter().any(|window| window.id == PROJECTOR_WINDOW))
+    }
+
+    /// What people see on the TVs, described for the simulator panel and the tests.
+    fn on_tv(&self) -> String {
+        let Some(shown) = self.desk.shown_on(display(TV).area()) else { return "Nada".into() };
+        match self.projector().filter(|_| shown.id == PROJECTOR_WINDOW) {
+            Some(scene) => {
+                let sources: Vec<&str> = self
+                    .items
+                    .iter()
+                    .filter(|item| &item.scene == scene && item.shown)
+                    .map(|item| item.source.as_str())
+                    .collect();
+                format!("Proyector: {}", if sources.is_empty() { "nada".into() } else { sources.join(", ") })
+            }
+            None => shown.title.clone(),
+        }
+    }
+
+    fn item(&mut self, scene: &str, source: &str) -> Result<&mut Item> {
+        self.obs()?;
+        if !self.scenes.iter().any(|known| known == scene) {
+            return Err(PlatformError::SceneNotFound(scene.into()));
+        }
+        let mut found = self.items.iter_mut().filter(|item| item.scene == scene && item.source == source);
+        match (found.next(), found.next()) {
+            (Some(item), None) => Ok(item),
+            (Some(_), Some(_)) => Err(PlatformError::Other(format!("La fuente \"{source}\" está repetida."))),
+            (None, _) => Err(PlatformError::SourceNotFound { scene: scene.into(), name: source.into() }),
+        }
+    }
+
+    /// OBS lists the screens in its own order.
+    fn monitors(&self) -> Vec<ObsMonitor> {
+        let screens = self.desk.displays.iter().rev();
+        screens
+            .enumerate()
+            .map(|(index, screen)| ObsMonitor {
+                index: index as u32,
+                name: screen.name.clone(),
+                x: screen.x,
+                y: screen.y,
+            })
+            .collect()
+    }
+
     fn meeting(&self) -> Result<()> {
         if self.in_meeting {
             Ok(())
@@ -441,6 +561,69 @@ impl Obs for MockSystem {
         })
         .await
     }
+
+    async fn sources(&self, scene: &str) -> Result<Vec<String>> {
+        let world = self.world();
+        world.obs()?;
+        if !world.scenes.iter().any(|known| known == scene) {
+            return Err(PlatformError::SceneNotFound(scene.into()));
+        }
+        Ok(world.items.iter().filter(|item| item.scene == scene).map(|item| item.source.clone()).collect())
+    }
+
+    async fn source_shown(&self, scene: &str, source: &str) -> Result<bool> {
+        Ok(self.world().item(scene, source)?.shown)
+    }
+
+    async fn show_source(&self, scene: &str, source: &str, shown: bool) -> Result<()> {
+        self.change("show_source", vec![], |world| {
+            world.item(scene, source)?.shown = shown;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn monitors(&self) -> Result<Vec<ObsMonitor>> {
+        let world = self.world();
+        world.obs()?;
+        Ok(world.monitors())
+    }
+
+    async fn open_projector(&self, scene: &str, monitor: u32) -> Result<()> {
+        let screen = {
+            let world = self.world();
+            let monitor = world.monitors().into_iter().find(|known| known.index == monitor);
+            monitor.and_then(|monitor| {
+                world.desk.displays.iter().find(|screen| (screen.x, screen.y) == (monitor.x, monitor.y)).cloned()
+            })
+        };
+        let touched = screen.iter().map(|screen| screen.index).collect();
+        self.change("open_projector", touched, |world| {
+            world.obs()?;
+            if !world.scenes.iter().any(|known| known == scene) {
+                return Err(PlatformError::SceneNotFound(scene.into()));
+            }
+            let screen = screen.ok_or_else(|| PlatformError::Other("OBS no tiene esa pantalla.".into()))?;
+            // "Limitar un proyector de pantalla completa por pantalla": the one before is closed.
+            world.desk.windows.retain(|window| window.id != PROJECTOR_WINDOW);
+            world.desk.windows.insert(0, projector_window(scene, &screen));
+            world.projected = Some(scene.into());
+            Ok(())
+        })
+        .await
+    }
+
+    async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>> {
+        let world = self.world();
+        world.obs()?;
+        if let Some((_, target)) = world.captures.iter().find(|(name, _)| name == source) {
+            return Ok(Some(target.clone()));
+        }
+        if world.items.iter().any(|item| item.source == source) {
+            return Ok(None);
+        }
+        Err(PlatformError::Other(format!("OBS no tiene una fuente llamada \"{source}\".")))
+    }
 }
 
 #[async_trait]
@@ -458,6 +641,10 @@ impl WindowManager for MockSystem {
 
     async fn find(&self, pattern: &WindowPattern) -> Result<Option<WindowRef>> {
         self.world().desk.find(pattern)
+    }
+
+    async fn find_all(&self, pattern: &WindowPattern) -> Result<Vec<WindowRef>> {
+        Ok(self.world().desk.find_all(pattern))
     }
 
     async fn placement(&self, window: &WindowRef) -> Result<Placement> {
@@ -495,6 +682,20 @@ impl WindowManager for MockSystem {
         let touched = self.placement(window).await.ok().map(|placement| placement.display);
         self.change("rename", touched.into_iter().collect(), |world| {
             desk::rename(&mut world.desk, guard, window, title)
+        })
+        .await
+    }
+
+    async fn close_projector(
+        &self,
+        window: &WindowRef,
+        pattern: &WindowPattern,
+        display: &Display,
+        guard: &TimerGuard,
+    ) -> Result<()> {
+        let touched = self.placement(window).await.ok().map(|placement| placement.display);
+        self.change("close_projector", touched.into_iter().collect(), |world| {
+            desk::close_projector(&mut world.desk, guard, window, pattern, display)
         })
         .await
     }

@@ -19,6 +19,12 @@
           on: simulator.secondWindowOpen,
           source: sources.windows,
         },
+        {
+          kind: "projectorOpen",
+          label: "Proyector de OBS abierto",
+          on: simulator.projectorOpen,
+          source: sources.windows,
+        },
         { kind: "tvConnected", label: "Teles conectadas", on: simulator.tvConnected, source: sources.displays },
       ] as const
     ).filter((item) => item.source === "simulated"),

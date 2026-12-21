@@ -12,6 +12,9 @@ use super::*;
 
 const ID: &str = "00000000-0000-0000-0000-000000000000";
 
+/// Id of a source in a scene, its name, and whether it is shown.
+type FakeItem = (i64, &'static str, bool);
+
 #[derive(Clone)]
 struct FakeObs {
     version: &'static str,
@@ -20,6 +23,10 @@ struct FakeObs {
     answers: u32,
     attempts: Arc<AtomicU32>,
     scene: Arc<Mutex<String>>,
+    /// Sources of the scene "Teles". The first one is at the bottom.
+    items: Arc<Mutex<Vec<FakeItem>>>,
+    /// What each request to open a projector asked for.
+    projectors: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Default for FakeObs {
@@ -30,6 +37,13 @@ impl Default for FakeObs {
             answers: u32::MAX,
             attempts: Arc::default(),
             scene: Arc::new(Mutex::new("Cámara".into())),
+            items: Arc::new(Mutex::new(vec![
+                (1, "JW", true),
+                (2, "Zoom 2", false),
+                (3, "Doble", true),
+                (4, "Doble", true),
+            ])),
+            projectors: Arc::default(),
         }
     }
 }
@@ -106,6 +120,49 @@ impl FakeObs {
                 ],
             }),
             "GetCurrentProgramScene" => json!({ "sceneName": *scene, "sceneUuid": ID }),
+            "GetSceneItemList" => {
+                assert_eq!(request["requestData"]["sceneName"], "Teles");
+                let items = self.items.lock().unwrap();
+                let items: Vec<Value> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (id, source, _))| {
+                        json!({
+                            "sceneItemId": id, "sceneItemIndex": index, "sourceName": source,
+                            "sourceType": "OBS_SOURCE_TYPE_INPUT", "inputKind": "window_capture", "isGroup": null,
+                        })
+                    })
+                    .collect();
+                json!({ "sceneItems": items })
+            }
+            "GetSceneItemEnabled" => {
+                let id = request["requestData"]["sceneItemId"].as_i64().unwrap();
+                let items = self.items.lock().unwrap();
+                json!({ "sceneItemEnabled": items.iter().find(|item| item.0 == id).unwrap().2 })
+            }
+            "SetSceneItemEnabled" => {
+                let data = &request["requestData"];
+                let id = data["sceneItemId"].as_i64().unwrap();
+                let mut items = self.items.lock().unwrap();
+                items.iter_mut().find(|item| item.0 == id).unwrap().2 = data["sceneItemEnabled"].as_bool().unwrap();
+                Value::Null
+            }
+            "GetMonitorList" => json!({ "monitors": [
+                { "monitorName": "Laptop", "monitorIndex": 0, "monitorWidth": 1536, "monitorHeight": 864,
+                  "monitorPositionX": 0, "monitorPositionY": 0 },
+                { "monitorName": "Teles", "monitorIndex": 1, "monitorWidth": 1920, "monitorHeight": 1080,
+                  "monitorPositionX": 0, "monitorPositionY": -1080 },
+            ] }),
+            "OpenSourceProjector" => {
+                self.projectors.lock().unwrap().push(request["requestData"].clone());
+                Value::Null
+            }
+            "GetInputSettings" => match request["requestData"]["inputName"].as_str().unwrap() {
+                "Zoom 2" => json!({ "inputKind": "window_capture", "inputSettings": {
+                    "window": "Zoom Reunión - Teles:ClaseReunion:Zoom.exe", "priority": 1, "method": 2,
+                } }),
+                _ => json!({ "inputKind": "dshow_input", "inputSettings": {} }),
+            },
             "SetCurrentProgramScene" => {
                 *scene = request["requestData"]["sceneName"].as_str().unwrap().into();
                 Value::Null
@@ -126,6 +183,65 @@ async fn lists_reads_and_changes_scenes() {
     obs.set_scene("Teles").await.unwrap();
     assert_eq!(obs.current_scene().await.unwrap(), "Teles");
     assert_eq!(obs.set_scene("Otra").await, Err(PlatformError::SceneNotFound("Otra".into())));
+}
+
+#[tokio::test]
+async fn shows_and_hides_the_sources_of_a_scene() {
+    let fake = FakeObs::default();
+    let (config, _task) = fake.start().await;
+    let obs = ObsWebSocket::default();
+    obs.connect(&config).await.unwrap();
+    assert_eq!(obs.sources("Teles").await.unwrap(), ["Doble", "Doble", "Zoom 2", "JW"], "top of the list first");
+    assert!(obs.source_shown("Teles", "JW").await.unwrap());
+    obs.show_source("Teles", "Zoom 2", true).await.unwrap();
+    obs.show_source("Teles", "JW", false).await.unwrap();
+    assert!(obs.source_shown("Teles", "Zoom 2").await.unwrap());
+    assert!(!obs.source_shown("Teles", "JW").await.unwrap());
+    assert_eq!(fake.items.lock().unwrap()[0], (1, "JW", false));
+
+    let missing = PlatformError::SourceNotFound { scene: "Teles".into(), name: "Otra".into() };
+    assert_eq!(obs.show_source("Teles", "Otra", true).await, Err(missing));
+    let twice = obs.show_source("Teles", "Doble", false).await.unwrap_err().to_string();
+    assert!(twice.contains("más de una vez"), "{twice}");
+    assert_eq!(obs.sources("Otra").await, Err(PlatformError::SceneNotFound("Otra".into())));
+    assert!(fake.items.lock().unwrap()[2].2, "nothing changed after a doubt");
+}
+
+#[tokio::test]
+async fn opens_a_projector_on_the_monitor_it_is_given() {
+    let fake = FakeObs::default();
+    let (config, _task) = fake.start().await;
+    let obs = ObsWebSocket::default();
+    obs.connect(&config).await.unwrap();
+    let monitors = obs.monitors().await.unwrap();
+    let teles = ObsMonitor { index: 1, name: "Teles".into(), x: 0, y: -1080 };
+    assert_eq!(monitors[1], teles);
+
+    obs.open_projector("Teles", 1).await.unwrap();
+    assert_eq!(obs.open_projector("Otra", 1).await, Err(PlatformError::SceneNotFound("Otra".into())));
+    assert_eq!(*fake.projectors.lock().unwrap(), [json!({ "sourceName": "Teles", "monitorIndex": 1 })]);
+}
+
+#[tokio::test]
+async fn reads_which_window_a_capture_looks_for() {
+    let (config, _task) = FakeObs::default().start().await;
+    let obs = ObsWebSocket::default();
+    obs.connect(&config).await.unwrap();
+    let zoom = CaptureTarget { title: "Zoom Reunión - Teles".into(), by_title: true };
+    assert_eq!(obs.window_capture("Zoom 2").await, Ok(Some(zoom)));
+    assert_eq!(obs.window_capture("Cámara").await, Ok(None));
+}
+
+#[test]
+fn a_window_capture_is_read_as_obs_writes_it() {
+    let read = |settings: Value| capture_target(WINDOW_CAPTURE, &settings);
+    let target = |title: &str, by_title| Some(CaptureTarget { title: title.into(), by_title });
+    assert_eq!(read(json!({ "window": "A#3A B#22:Clase:a.exe", "priority": 1 })), target("A: B#", true));
+    // OBS leaves out what was never changed: the class decides.
+    assert_eq!(read(json!({ "window": "Zoom:Clase:Zoom.exe" })), target("Zoom", false));
+    assert_eq!(read(json!({ "window": "Zoom:Clase:Zoom.exe", "priority": 2 })), target("Zoom", false));
+    assert_eq!(read(json!({})), target("", false), "no window chosen yet");
+    assert_eq!(capture_target("game_capture", &json!({ "window": "Zoom:Clase:Zoom.exe" })), None);
 }
 
 #[tokio::test]

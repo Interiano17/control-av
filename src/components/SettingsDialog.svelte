@@ -10,6 +10,8 @@
 
   let config = $state<Config | null>(null);
   let scenes = $state.raw<string[]>([]);
+  /** Sources of the scene of the projector. */
+  let sources = $state.raw<string[]>([]);
   let displays = $state.raw<Display[] | null>(null);
   let displayProblem = $state<string | null>(null);
   let windows = $state.raw<WindowInfo[]>([]);
@@ -22,6 +24,16 @@
     ["spotlight", "Destacar"],
     ["addSpotlight", "Añadir destacado"],
     ["removeSpotlight", "Quitar destacado"],
+  ] as const;
+  const projectorSources = [
+    ["jwLibrary", "Fuente de JW Library"],
+    ["speaker", "Fuente del discursante"],
+    ["assignment", "Fuente de la asignación"],
+  ] as const;
+  const projectorFields = [
+    ["title", "Título (basta una parte)"],
+    ["process", "Programa"],
+    ["className", "Clase"],
   ] as const;
   const shortcutFields = [
     ["showImage", "Mostrar imagen"],
@@ -48,11 +60,17 @@
     }
   }
 
+  async function readSources() {
+    const scene = config?.obs.projectorScene.trim();
+    sources = scene ? await commands.listSceneSources(scene) : [];
+  }
+
   async function load() {
     try {
       config = await commands.getConfig();
       await Promise.all([readDisplays(), readWindows()]);
       scenes = await commands.listScenes();
+      await readSources();
     } catch (error) {
       problem = errorText(error);
     }
@@ -124,9 +142,30 @@
         <datalist id="scenes">
           {#each scenes as scene (scene)}<option value={scene}></option>{/each}
         </datalist>
+        <datalist id="projector-sources">
+          {#each sources as source (source)}<option value={source}></option>{/each}
+        </datalist>
         <div class="grid">
-          <label>Escena de las teles<input list="scenes" bind:value={config.obs.tvScene} /></label>
+          <label>
+            Escena del proyector (la que se ve en las teles)
+            <input list="scenes" bind:value={config.obs.projectorScene} onchange={readSources} />
+          </label>
+          <label>
+            Escena con la imagen (la que va a Zoom)
+            <input list="scenes" bind:value={config.obs.imageScene} />
+          </label>
           <label>Escena de la cámara<input list="scenes" bind:value={config.obs.webcamScene} /></label>
+        </div>
+        <p class="muted hint">
+          Las fuentes son las de la escena del proyector. La app muestra una y oculta las demás. Si la asignación se ve
+          en la segunda ventana de Zoom, su fuente puede ser la misma que la del discursante.
+        </p>
+        <div class="grid">
+          {#each projectorSources as [key, label] (key)}
+            <label>{label}<input list="projector-sources" bind:value={config.obs.sources[key]} /></label>
+          {/each}
+        </div>
+        <div class="grid below">
           <label>Dirección<input bind:value={config.obs.host} /></label>
           <label>Puerto<input type="number" min="1" max="65535" required bind:value={config.obs.port} /></label>
           <label>Contraseña<input type="password" autocomplete="off" bind:value={config.obs.password} /></label>
@@ -184,6 +223,21 @@
             </p>
           {/if}
         {/each}
+        <p class="window">Proyector de OBS</p>
+        <WindowPicker
+          label="Elegir: Proyector de OBS"
+          {windows}
+          onpick={(pattern) => config && (config.windows.obsProjector = { ...pattern })}
+        />
+        <div class="grid three">
+          {#each projectorFields as [key, label] (key)}
+            <label>{label}<input bind:value={config.windows.obsProjector[key]} /></label>
+          {/each}
+        </div>
+        <p class="muted hint">
+          La app solo cierra una ventana de este programa, con este título, que llene la pantalla de las teles. Del
+          título basta «Proyector», porque OBS le añade el nombre de la escena de dos formas distintas.
+        </p>
       </fieldset>
 
       {#if trial}

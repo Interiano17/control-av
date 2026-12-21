@@ -1,4 +1,12 @@
-import { commands, events, type Action, type SimulatorChange, type SimulatorState, type Snapshot } from "./bindings";
+import {
+  commands,
+  events,
+  type Action,
+  type CloseAnswer,
+  type SimulatorChange,
+  type SimulatorState,
+  type Snapshot,
+} from "./bindings";
 
 /** Mirror of the state in Rust. It shows what arrives and sends requests; it decides nothing. */
 class AppStore {
@@ -38,6 +46,7 @@ class AppStore {
   confirmZoomTask = () => this.attempt(() => commands.confirmZoomTask());
   installUpdate = () => this.attempt(() => commands.installUpdate());
   dismissUpdate = () => this.attempt(() => commands.dismissUpdate());
+  answerClose = (answer: CloseAnswer) => this.attempt(() => commands.answerClose(answer));
 
   async simulate(change: SimulatorChange) {
     await this.attempt(() => commands.changeSimulator(change));

@@ -21,7 +21,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, SetWindowPlacement, SetWindowPos, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER,
     HWND_NOTOPMOST, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WINDOW_EX_STYLE,
-    WM_NULL, WM_SETTEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WM_CLOSE, WM_NULL, WM_SETTEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use async_trait::async_trait;
 
@@ -71,6 +71,11 @@ impl WindowManager for WindowsManager {
         self.read(move |desk| desk.find(&pattern)).await
     }
 
+    async fn find_all(&self, pattern: &WindowPattern) -> Result<Vec<WindowRef>> {
+        let pattern = pattern.clone();
+        self.read(move |desk| Ok(desk.find_all(&pattern))).await
+    }
+
     async fn placement(&self, window: &WindowRef) -> Result<Placement> {
         let (window, kept) = (window.clone(), self.kept.clone());
         self.read(move |desk| desk.placement(&window, &kept)).await
@@ -99,6 +104,17 @@ impl WindowManager for WindowsManager {
     async fn rename(&self, window: &WindowRef, title: &str, guard: &TimerGuard) -> Result<()> {
         let (window, title, guard) = (window.clone(), title.to_string(), guard.clone());
         self.change(move |hands, _| desk::rename(hands, &guard, &window, &title)).await
+    }
+
+    async fn close_projector(
+        &self,
+        window: &WindowRef,
+        pattern: &WindowPattern,
+        display: &Display,
+        guard: &TimerGuard,
+    ) -> Result<()> {
+        let (window, pattern, display, guard) = (window.clone(), pattern.clone(), display.clone(), guard.clone());
+        self.change(move |hands, _| desk::close_projector(hands, &guard, &window, &pattern, &display)).await
     }
 }
 
@@ -363,6 +379,23 @@ impl Hands for RealHands<'_> {
             return Ok(());
         }
         Err(if answered { PlatformError::Other("La ventana no aceptó el título.".into()) } else { refused(error) })
+    }
+
+    /// The same request as the close button. A projector of OBS handles it as Esc. If the time runs
+    /// out, Windows drops the message, as with the title.
+    fn close(&mut self, id: u64) -> Result<()> {
+        // SAFETY: the message carries no pointers.
+        let (answered, error) = unsafe {
+            let (flags, limit) = (SMTO_ABORTIFHUNG, ANSWER_LIMIT_MS);
+            let answer = SendMessageTimeoutW(handle(id), WM_CLOSE, WPARAM(0), LPARAM(0), flags, limit, None);
+            (answer.0 != 0, GetLastError())
+        };
+        match error {
+            _ if answered => Ok(()),
+            // It closed while answering.
+            ERROR_INVALID_WINDOW_HANDLE => Ok(()),
+            _ => Err(refused(error)),
+        }
     }
 }
 

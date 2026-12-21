@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::checks::CheckItem;
 use crate::config::{Config, WindowRole};
 use crate::machine::runner::window_test::WindowTest;
-use crate::machine::runner::{Engine, Snapshot};
+use crate::machine::runner::{CloseAnswer, Engine, Snapshot};
 use crate::machine::state::Action;
 use crate::platform::mock::{MockSystem, SimulatorChange, SimulatorState};
 use crate::platform::{Display, WindowInfo};
@@ -68,6 +68,26 @@ pub async fn save_config(engine: EngineState<'_>, config: Config) -> Result<(), 
 #[tauri::command]
 pub async fn list_scenes(engine: EngineState<'_>) -> Result<Vec<String>, String> {
     Ok(engine.scenes().await)
+}
+
+#[tauri::command]
+pub async fn list_scene_sources(engine: EngineState<'_>, scene: String) -> Result<Vec<String>, String> {
+    Ok(engine.scene_sources(&scene).await)
+}
+
+/// "Abrir proyector" in "Revisar sistema".
+#[tauri::command]
+pub async fn open_projector(engine: EngineState<'_>) -> Result<(), String> {
+    engine.open_projector().await
+}
+
+/// The answer to "¿Cerrar el proyector y dejar JW Library en las teles?".
+#[tauri::command]
+pub async fn answer_close(app: AppHandle, engine: EngineState<'_>, answer: CloseAnswer) -> Result<(), String> {
+    if engine.answer_close(answer).await? {
+        app.exit(0);
+    }
+    Ok(())
 }
 
 #[tauri::command]

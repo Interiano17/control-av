@@ -53,7 +53,7 @@ impl Area {
         Area { x: self.x - by, y: self.y - by, width: self.width + 2 * by, height: self.height + 2 * by }
     }
 
-    fn close_to(self, other: Area) -> bool {
+    pub fn close_to(self, other: Area) -> bool {
         [
             self.x - other.x,
             self.y - other.y,
@@ -122,6 +122,12 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// Exactly the whole screen, without borders, like a full screen projector. A maximized window
+    /// does not count: its border sticks out of the screen.
+    pub fn fills(&self, screen: Area) -> bool {
+        self.frame.close_to(screen) && self.area.close_to(screen)
+    }
+
     pub fn matches(&self, other: &Placement) -> bool {
         self.frame.close_to(other.frame) && self.maximized == other.maximized && self.topmost == other.topmost
     }
@@ -202,6 +208,19 @@ impl Desk {
                 Err(PlatformError::SeveralWindows { count: several.len(), titles: titles.join(", ") })
             }
         }
+    }
+
+    pub fn find_all(&self, pattern: &WindowPattern) -> Vec<WindowRef> {
+        let found = self.windows.iter().filter(|window| !window.own && pattern.matches(window, self));
+        found.map(WindowRef::from).collect()
+    }
+
+    /// A projector of OBS on that screen: its program and title, and the whole screen without borders.
+    /// The main window of OBS has borders, even maximized.
+    fn is_projector(&self, window: &OpenWindow, pattern: &WindowPattern, screen: Area) -> bool {
+        let named = !pattern.title.trim().is_empty() && !pattern.process.trim().is_empty();
+        let fills = window.frame.close_to(screen) && self.area(window).close_to(screen);
+        named && !window.minimized && pattern.matches(window, self) && fills
     }
 
     fn covers(&self, window: &OpenWindow, screen: Area) -> bool {
@@ -313,6 +332,8 @@ pub trait Hands {
     /// Exactly here, borders included.
     fn set_frame(&mut self, id: u64, frame: Area) -> Result<()>;
     fn set_title(&mut self, id: u64, title: &str) -> Result<()>;
+    /// Asks the window to close, as its program would if somebody pressed Esc on a projector.
+    fn close(&mut self, id: u64) -> Result<()>;
 }
 
 /// The only way to change a window. The guard goes last, right before the change.
@@ -373,6 +394,30 @@ fn release_others<H: Hands>(hands: &mut H, guard: &TimerGuard, kept: &Kept, show
 /// Changes the title and nothing else.
 pub fn rename<H: Hands>(hands: &mut H, guard: &TimerGuard, window: &WindowRef, title: &str) -> Result<()> {
     change(hands, guard, window, None, |hands| hands.set_title(window.id, title))
+}
+
+/// Closes the projector of OBS on a screen. With any doubt it closes nothing.
+pub fn close_projector<H: Hands>(
+    hands: &mut H,
+    guard: &TimerGuard,
+    window: &WindowRef,
+    pattern: &WindowPattern,
+    display: &Display,
+) -> Result<()> {
+    {
+        let desk = hands.look()?;
+        // Already closed, by hand or by OBS.
+        let Ok(open) = desk.window(window) else { return Ok(()) };
+        // Where that monitor is now, in case the screens changed.
+        let screen = desk.displays.iter().find(|screen| !screen.id.is_empty() && screen.id == display.id);
+        if !screen.is_some_and(|screen| desk.is_projector(open, pattern, screen.area())) {
+            return Err(PlatformError::Other(format!(
+                "La ventana «{}» ya no parece el proyector de OBS de las teles, y la app no la cierra.",
+                open.title
+            )));
+        }
+    }
+    change(hands, guard, window, None, |hands| hands.close(window.id))
 }
 
 /// Moves a window to a screen, maximized and on top.

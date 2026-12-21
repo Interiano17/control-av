@@ -11,6 +11,7 @@ export const modeTexts: Record<Mode, ModeText> = {
   imageShown: { title: "Mostrando imagen", onTv: "Imagen de JW Library" },
   assignmentPreparing: { title: "Preparando asignación", onTv: "JW Library" },
   assignmentLive: { title: "Asignación en curso", onTv: "Participantes por Zoom" },
+  zoomEnded: { title: "Zoom terminado", onTv: "JW Library, sin proyector" },
 };
 
 export const windowRoles: [WindowRole, string][] = [

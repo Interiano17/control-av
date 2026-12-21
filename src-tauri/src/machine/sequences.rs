@@ -1,15 +1,14 @@
 //! The steps behind each button. A step acts and then checks that it really worked.
 
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::{sleep, timeout, Instant};
 
 use super::state::Action;
-use crate::config::{Config, TimingConfig, WindowRole, ZoomWindow};
+use crate::config::{Config, TimingConfig, TvSource, WindowRole};
 use crate::names::{same_name, Candidate};
-use crate::platform::desk::Placement;
 use crate::platform::timer_guard::TimerGuard;
 use crate::platform::{Display, Participant, Platform, PlatformError, Result, WindowRef, ZoomController};
 
@@ -17,36 +16,41 @@ const VERIFY_INTERVAL: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
-    RaiseSpeaker,
-    RaiseJwMedia,
-    TvScene,
+    /// Leaves the projector open on the TVs, opening it if it is missing.
+    OpenProjector,
+    ShowOnTv(TvSource),
+    ImageScene,
     WebcamScene,
     SpotlightOwn,
     UnspotlightOwn,
-    RememberZoomWindow,
     SpotlightAssignee(usize),
-    ZoomWindowToTv,
     UnspotlightAssignees,
-    ZoomWindowBack,
     UnspotlightAll,
+    CloseProjector,
+    RaiseJwMedia,
 }
 
 /// Steps of a button, in order. `people` is how many take part in the assignment.
 pub fn steps(action: Action, people: usize) -> Vec<Step> {
+    use Step::{OpenProjector, ShowOnTv};
+    use TvSource::{Assignment, JwLibrary, Speaker};
     match action {
-        Action::PutSpeaker => vec![Step::RaiseSpeaker],
-        Action::ShowImage => vec![Step::RaiseJwMedia, Step::TvScene, Step::SpotlightOwn],
-        Action::HideImage => vec![Step::UnspotlightOwn, Step::WebcamScene, Step::RaiseSpeaker],
-        Action::EndSpeech => vec![Step::RaiseJwMedia],
+        Action::PutSpeaker => vec![OpenProjector, ShowOnTv(Speaker)],
+        Action::ShowImage => vec![OpenProjector, ShowOnTv(JwLibrary), Step::ImageScene, Step::SpotlightOwn],
+        Action::HideImage => vec![Step::UnspotlightOwn, Step::WebcamScene, OpenProjector, ShowOnTv(Speaker)],
+        Action::EndSpeech => vec![OpenProjector, ShowOnTv(JwLibrary)],
         Action::StartAssignment => {
-            let mut steps = vec![Step::RememberZoomWindow];
-            steps.extend((0..people).map(Step::SpotlightAssignee));
-            steps.push(Step::ZoomWindowToTv);
+            let mut steps: Vec<Step> = (0..people).map(Step::SpotlightAssignee).collect();
+            steps.extend([OpenProjector, ShowOnTv(Assignment)]);
             steps
         }
-        Action::EndAssignment => vec![Step::UnspotlightAssignees, Step::ZoomWindowBack, Step::RaiseJwMedia],
+        Action::EndAssignment => vec![Step::UnspotlightAssignees, OpenProjector, ShowOnTv(JwLibrary)],
         // The TVs go first: they are what everybody is looking at.
-        Action::Restore => vec![Step::RaiseJwMedia, Step::UnspotlightAll, Step::WebcamScene, Step::ZoomWindowBack],
+        Action::Restore => vec![OpenProjector, ShowOnTv(JwLibrary), Step::UnspotlightAll, Step::WebcamScene],
+        // Closing the projector leaves visible whatever is below it, maybe the second Zoom window.
+        Action::EndZoom => {
+            vec![Step::UnspotlightAll, Step::WebcamScene, ShowOnTv(JwLibrary), Step::CloseProjector, Step::RaiseJwMedia]
+        }
         Action::PrepareAssignment | Action::CancelAssignment | Action::ConfirmManual => vec![],
     }
 }
@@ -59,8 +63,15 @@ pub struct Context {
     pub platform: Platform,
     pub config: Config,
     pub assignees: Vec<Candidate>,
-    /// Where the Zoom window was before moving it to the TVs.
-    pub zoom_placement: Arc<Mutex<Option<Placement>>>,
+}
+
+/// Projectors of OBS at one moment.
+#[derive(Debug, Default)]
+pub struct Projectors {
+    /// The ones that fill the screen of the TVs.
+    pub on_tv: Vec<WindowRef>,
+    /// Where the others are, in words.
+    pub elsewhere: Vec<String>,
 }
 
 fn other(message: impl Into<String>) -> PlatformError {
@@ -74,21 +85,21 @@ fn not_configured(what: &str) -> PlatformError {
 impl Step {
     pub fn label(self, context: &Context) -> String {
         match self {
-            Step::RaiseSpeaker => "Poner al discursante en las teles".into(),
-            Step::RaiseJwMedia => "Poner JW Library en las teles".into(),
-            Step::TvScene => "Cambiar OBS a la escena de las teles".into(),
+            Step::OpenProjector => "Abrir el proyector de OBS en las teles".into(),
+            Step::ShowOnTv(TvSource::JwLibrary) => "Mostrar JW Library en las teles".into(),
+            Step::ShowOnTv(TvSource::Speaker) => "Mostrar al discursante en las teles".into(),
+            Step::ShowOnTv(TvSource::Assignment) => "Mostrar la asignación en las teles".into(),
+            Step::ImageScene => "Cambiar OBS a la escena con la imagen".into(),
             Step::WebcamScene => "Regresar OBS a la escena de la cámara".into(),
             Step::SpotlightOwn => "Destacar nuestra cámara en Zoom".into(),
             Step::UnspotlightOwn => "Quitar el destacado de nuestra cámara en Zoom".into(),
-            Step::RememberZoomWindow => "Anotar dónde está la ventana de Zoom".into(),
             Step::SpotlightAssignee(index) => {
                 let name = context.assignees.get(index).map_or("", |person| person.name.as_str());
                 format!("Destacar en Zoom a {name}")
             }
-            Step::ZoomWindowToTv => "Poner la ventana de Zoom en las teles".into(),
-            Step::UnspotlightAssignees => "Quitar los destacados en Zoom".into(),
-            Step::ZoomWindowBack => "Regresar la ventana de Zoom a su lugar".into(),
-            Step::UnspotlightAll => "Quitar los destacados en Zoom".into(),
+            Step::UnspotlightAssignees | Step::UnspotlightAll => "Quitar los destacados en Zoom".into(),
+            Step::CloseProjector => "Cerrar el proyector de OBS".into(),
+            Step::RaiseJwMedia => "Dejar encima la ventana de JW Library en las teles".into(),
         }
     }
 
@@ -101,13 +112,12 @@ impl Step {
             Step::UnspotlightAssignees | Step::UnspotlightAll => {
                 Some("si alguien sigue destacado, quítale el destacado.")
             }
-            Step::RaiseSpeaker
-            | Step::RaiseJwMedia
-            | Step::TvScene
+            Step::OpenProjector
+            | Step::ShowOnTv(_)
+            | Step::ImageScene
             | Step::WebcamScene
-            | Step::RememberZoomWindow
-            | Step::ZoomWindowToTv
-            | Step::ZoomWindowBack => None,
+            | Step::CloseProjector
+            | Step::RaiseJwMedia => None,
         }
     }
 
@@ -118,9 +128,9 @@ impl Step {
 
     async fn act(self, context: &Context) -> Result<()> {
         match self {
-            Step::RaiseSpeaker => context.raise_on_tv(WindowRole::ZoomSecond).await,
-            Step::RaiseJwMedia => context.raise_on_tv(WindowRole::JwMedia).await,
-            Step::TvScene => context.set_scene(&context.config.obs.tv_scene, "escena de las teles en OBS").await,
+            Step::OpenProjector => context.open_projector().await,
+            Step::ShowOnTv(source) => context.show_on_tv(source).await,
+            Step::ImageScene => context.set_scene(&context.config.obs.image_scene, "escena con la imagen en OBS").await,
             Step::WebcamScene => {
                 context.set_scene(&context.config.obs.webcam_scene, "escena de la cámara en OBS").await
             }
@@ -128,12 +138,6 @@ impl Step {
             Step::UnspotlightOwn => {
                 let own = context.own().await?;
                 context.unspotlight(|person| person.id == own.id).await
-            }
-            Step::RememberZoomWindow => {
-                let window = context.window(context.assignment_window()).await?;
-                let placement = context.platform.windows.placement(&window).await?;
-                *context.saved() = Some(placement);
-                Ok(())
             }
             Step::SpotlightAssignee(index) => {
                 let person = context.assignee(index)?;
@@ -143,30 +147,26 @@ impl Step {
                     context.zoom()?.add_spotlight(&person.id).await
                 }
             }
-            Step::ZoomWindowToTv => {
-                let window = context.window(context.assignment_window()).await?;
-                context.platform.windows.move_to(&window, &context.tv().await?, &context.guard()?).await
-            }
             Step::UnspotlightAssignees => context.unspotlight(|person| context.is_assignee(person)).await,
-            Step::ZoomWindowBack => context.zoom_window_back().await,
             Step::UnspotlightAll => {
                 if !context.zoom()?.in_meeting().await? {
                     return Ok(());
                 }
                 context.unspotlight(|person| context.is_assignee(person) || context.is_own(person)).await
             }
+            Step::CloseProjector => context.close_projector().await,
+            Step::RaiseJwMedia => context.raise_on_tv(WindowRole::JwMedia).await,
         }
     }
 
     async fn verify(self, context: &Context) -> Result<bool> {
         match self {
-            Step::RaiseSpeaker => context.on_top_of_tv(WindowRole::ZoomSecond).await,
-            Step::RaiseJwMedia => context.on_top_of_tv(WindowRole::JwMedia).await,
-            Step::TvScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.tv_scene),
+            Step::OpenProjector => Ok(context.projectors().await?.1.on_tv.len() == 1),
+            Step::ShowOnTv(source) => context.shown_on_tv(source).await,
+            Step::ImageScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.image_scene),
             Step::WebcamScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.webcam_scene),
             Step::SpotlightOwn => Ok(context.own().await?.spotlighted),
             Step::UnspotlightOwn => Ok(!context.own().await?.spotlighted),
-            Step::RememberZoomWindow => Ok(context.saved().is_some()),
             Step::SpotlightAssignee(index) => {
                 // With two people, the first one must still be there after adding the second.
                 let people = context.zoom()?.participants().await?;
@@ -174,15 +174,9 @@ impl Step {
                     .iter()
                     .all(|wanted| people.iter().any(|person| person.id == wanted.id && person.spotlighted)))
             }
-            Step::ZoomWindowToTv => context.on_top_of_tv(context.assignment_window()).await,
             Step::UnspotlightAssignees => {
                 let people = context.zoom()?.participants().await?;
                 Ok(!people.iter().any(|person| person.spotlighted && context.is_assignee(person)))
-            }
-            Step::ZoomWindowBack => {
-                let Some(saved) = context.saved().clone() else { return Ok(true) };
-                let window = context.window(context.assignment_window()).await?;
-                Ok(context.platform.windows.placement(&window).await?.matches(&saved))
             }
             Step::UnspotlightAll => {
                 if !context.zoom()?.in_meeting().await? {
@@ -193,6 +187,8 @@ impl Step {
                     .iter()
                     .any(|person| person.spotlighted && (context.is_assignee(person) || context.is_own(person))))
             }
+            Step::CloseProjector => Ok(context.projectors().await?.1.on_tv.is_empty()),
+            Step::RaiseJwMedia => context.on_top_of_tv(WindowRole::JwMedia).await,
         }
     }
 }
@@ -230,17 +226,6 @@ pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
 impl Context {
     fn zoom(&self) -> Result<&Arc<dyn ZoomController>> {
         zoom_of(&self.platform)
-    }
-
-    fn saved(&self) -> std::sync::MutexGuard<'_, Option<Placement>> {
-        self.zoom_placement.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn assignment_window(&self) -> WindowRole {
-        match self.config.zoom.assignment_window {
-            ZoomWindow::Main => WindowRole::ZoomMain,
-            ZoomWindow::Second => WindowRole::ZoomSecond,
-        }
     }
 
     pub fn guard(&self) -> Result<TimerGuard> {
@@ -283,26 +268,136 @@ impl Context {
         Ok(top.is_some_and(|top| top.id == window.id))
     }
 
-    async fn zoom_window_back(&self) -> Result<()> {
-        let saved = self.saved().clone();
-        if let Some(placement) = saved {
-            let window = self.window(self.assignment_window()).await?;
-            return self.platform.windows.restore(&window, &placement, &self.guard()?).await;
+    /// The projectors of OBS, and the screen of the TVs they were compared with.
+    pub async fn projectors(&self) -> Result<(Display, Projectors)> {
+        let windows = &self.config.windows;
+        if !windows.knows_the_projector() {
+            return Err(not_configured("cómo reconocer el proyector de OBS (programa y título)"));
         }
-        // Nothing was moved by the app. Only the main window can be out of place on the TVs, and
-        // only where the app can do assignments.
-        let pattern = self.config.windows.pattern(WindowRole::ZoomMain);
-        if self.assignment_window() != WindowRole::ZoomMain || pattern.is_empty() || self.platform.zoom.is_none() {
-            return Ok(());
-        }
-        let Some(window) = self.platform.windows.find(&pattern).await? else { return Ok(()) };
-        match self.platform.windows.placement(&window).await {
-            Ok(placement) if placement.display == self.tv().await?.index => {
-                Err(other("La app no sabe dónde estaba la ventana de Zoom. Muévela a mano."))
+        let tv = self.tv().await?;
+        let mut found = Projectors::default();
+        for window in self.platform.windows.find_all(&windows.obs_projector).await? {
+            match self.platform.windows.placement(&window).await {
+                Ok(placement) if placement.fills(tv.area()) => found.on_tv.push(window),
+                Ok(placement) if placement.display == tv.index => {
+                    found.elsewhere.push("las teles, pero sin llenar la pantalla".into());
+                }
+                Ok(placement) => found.elsewhere.push(format!("la pantalla {}", placement.display)),
+                Err(PlatformError::WindowMinimized(_)) => found.elsewhere.push("una ventana minimizada".into()),
+                // Closed while reading.
+                Err(PlatformError::WindowNotFound(_)) => {}
+                Err(error) => return Err(error),
             }
-            Ok(_) | Err(PlatformError::WindowMinimized(_)) => Ok(()),
-            Err(error) => Err(error),
         }
+        Ok((tv, found))
+    }
+
+    /// Opens it only when there is no doubt that it is missing.
+    async fn open_projector(&self) -> Result<()> {
+        let (tv, found) = self.projectors().await?;
+        match found.on_tv.len() {
+            1 => return Ok(()),
+            0 if found.elsewhere.is_empty() => {}
+            0 => {
+                return Err(other(format!(
+                    "Hay un proyector de OBS en {}, y ninguno en las teles. La app no abre otro: ciérralo (Esc sobre él) y vuelve a intentarlo.",
+                    found.elsewhere.join(" y ")
+                )));
+            }
+            count => {
+                return Err(other(format!(
+                    "Hay {count} proyectores de OBS en las teles. Deja solo uno: cierra los demás con Esc."
+                )));
+            }
+        }
+        let scene = self.config.obs.projector_scene.trim();
+        if scene.is_empty() {
+            return Err(not_configured("escena del proyector en OBS"));
+        }
+        // It puts a window over a whole screen, so the app must know where the timer is.
+        self.guard()?;
+        let monitor = self.obs_monitor(&tv).await?;
+        self.platform.obs.open_projector(scene, monitor).await
+    }
+
+    /// The screen of the TVs as OBS numbers it, found by where it is: OBS has its own numbers.
+    pub async fn obs_monitor(&self, tv: &Display) -> Result<u32> {
+        let monitors = self.platform.obs.monitors().await?;
+        let mut found = monitors.iter().filter(|monitor| (monitor.x, monitor.y) == (tv.x, tv.y));
+        match (found.next(), found.next()) {
+            (Some(monitor), None) => Ok(monitor.index),
+            (None, _) => Err(other(
+                "OBS no ve ninguna pantalla en el lugar de las teles. Revisa el cable, o cierra OBS y ábrelo otra vez.",
+            )),
+            (Some(_), Some(_)) => {
+                Err(other("OBS ve dos pantallas en el lugar de las teles. Avisa a quien mantiene la app."))
+            }
+        }
+    }
+
+    /// Closes the one on the TVs, only if it is the only one there.
+    async fn close_projector(&self) -> Result<()> {
+        let (tv, found) = self.projectors().await?;
+        match found.on_tv.as_slice() {
+            [] => Ok(()),
+            [window] => {
+                let pattern = &self.config.windows.obs_projector;
+                self.platform.windows.close_projector(window, pattern, &tv, &self.guard()?).await
+            }
+            several => Err(other(format!(
+                "Hay {} proyectores de OBS en las teles, y la app no sabe cuál cerrar. Ciérralos con Esc.",
+                several.len()
+            ))),
+        }
+    }
+
+    fn projector_sources(&self, source: TvSource) -> Result<(&str, &str, Vec<&str>)> {
+        let scene = self.config.obs.projector_scene.trim();
+        if scene.is_empty() {
+            return Err(not_configured("escena del proyector en OBS"));
+        }
+        let sources = &self.config.obs.sources;
+        let wanted = sources.get(source);
+        if wanted.is_empty() {
+            return Err(not_configured(source.label()));
+        }
+        // Speaker and assignment may be the same source. One not chosen yet is not there to hide.
+        let mut others: Vec<&str> = TvSource::ALL
+            .iter()
+            .map(|other| sources.get(*other))
+            .filter(|name| !name.is_empty() && *name != wanted)
+            .collect();
+        others.dedup();
+        Ok((scene, wanted, others))
+    }
+
+    /// The wanted source goes up first, so the TVs never go blank. Only what is different changes.
+    async fn show_on_tv(&self, source: TvSource) -> Result<()> {
+        let (scene, wanted, others) = self.projector_sources(source)?;
+        let obs = &self.platform.obs;
+        if !obs.source_shown(scene, wanted).await? {
+            obs.show_source(scene, wanted, true).await?;
+        }
+        for other in others {
+            if obs.source_shown(scene, other).await? {
+                obs.show_source(scene, other, false).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn shown_on_tv(&self, source: TvSource) -> Result<bool> {
+        let (scene, wanted, others) = self.projector_sources(source)?;
+        let obs = &self.platform.obs;
+        if !obs.source_shown(scene, wanted).await? {
+            return Ok(false);
+        }
+        for other in others {
+            if obs.source_shown(scene, other).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn set_scene(&self, scene: &str, what: &str) -> Result<()> {

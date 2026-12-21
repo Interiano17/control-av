@@ -24,6 +24,7 @@ const base: Snapshot = {
   update: null,
   zoomTitleProblem: null,
   zoomTask: null,
+  closeQuestion: false,
   sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
   trial: false,
 };
@@ -246,7 +247,15 @@ const config: Config = {
     expectedCount: 4,
     monitors: { app: "a", operator: "", timer: "", tv: "gone" },
   },
-  obs: { host: "localhost", port: 4455, password: "", tvScene: "", webcamScene: "" },
+  obs: {
+    host: "localhost",
+    port: 4455,
+    password: "",
+    projectorScene: "Teles",
+    imageScene: "",
+    webcamScene: "",
+    sources: { jwLibrary: "", speaker: "", assignment: "" },
+  },
   windows: {
     zoomMain: anyWindow,
     zoomSecond: anyWindow,
@@ -254,6 +263,7 @@ const config: Config = {
     jwMedia: anyWindow,
     zoomToolbarClass: "Barra",
     zoomSecondTitle: "Reunión - Teles",
+    obsProjector: { title: "Proyector", process: "obs64", className: "" },
   },
   timer: { program: "", absent: false },
   zoom: {
@@ -288,7 +298,8 @@ async function openSettings(snapshot: Partial<Snapshot> = {}) {
     snapshot,
     {
       getConfig: () => structuredClone(config),
-      listScenes: () => ["Cámara"],
+      listScenes: () => ["Cámara", "Teles"],
+      listSceneSources: ({ scene }) => (scene === "Teles" ? ["JW Library", "Zoom 2"] : []),
       listDisplays: () => screens,
       listWindows: () => openWindows,
       saveConfig: () => null,
@@ -404,4 +415,93 @@ test("a window test says how it went and what is on the TVs", async () => {
   expect(await screen.findByText("La ventana no responde.")).toBeInTheDocument();
   expect(await screen.findByText("Bloc de notas")).toBeInTheDocument();
   expect(calls.calls).toContainEqual({ command: "testWindow", args: { role: "zoomSecond", test: "moveToTv" } });
+});
+
+test("ending Zoom is always at hand, and only when Rust allows it", async () => {
+  const calls = await open({ allowed: ["putSpeaker", "restore", "endZoom"] });
+  await fireEvent.click(button("Terminar con Zoom"));
+  expect(calls.calls).toEqual([{ command: "runAction", args: { action: "endZoom" } }]);
+
+  await events.snapshotChanged.emit({ ...base, state: { kind: "zoomEnded" }, allowed: ["putSpeaker"] });
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Zoom terminado"));
+  expect(screen.getByText(/JW Library, sin proyector/)).toBeInTheDocument();
+  expect(button("Terminar con Zoom")).toBeDisabled();
+  expect(button("Restaurar")).toBeDisabled();
+});
+
+test("closing with the projector open asks, and the answer goes to Rust", async () => {
+  const calls = await open({ closeQuestion: true }, { answerClose: () => null });
+  const dialog = screen.getByRole("dialog", { name: "Cerrar la app" });
+  expect(dialog).toHaveTextContent("¿Cerrar el proyector y dejar JW Library en las teles?");
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Sí, cerrar el proyector" }));
+  await fireEvent.click(within(dialog).getByRole("button", { name: "No, dejarlo abierto" }));
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }));
+  expect(calls.calls.map((call) => call.args)).toEqual([
+    { answer: "endZoom" },
+    { answer: "leaveOpen" },
+    { answer: "cancel" },
+  ]);
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("the system check can open the projector, and then looks again", async () => {
+  let opened = false;
+  const calls = await open(
+    {},
+    {
+      checkSystem: () => [
+        opened
+          ? { label: "Proyector de OBS", source: "real", status: "ok", detail: "Abierto en las teles", fix: null }
+          : {
+              label: "Proyector de OBS",
+              source: "real",
+              status: "problem",
+              detail: "No está abierto en las teles.",
+              fix: "openProjector",
+            },
+      ],
+      openProjector: () => {
+        opened = true;
+        return null;
+      },
+    },
+  );
+  await fireEvent.click(button("Revisar sistema"));
+  await fireEvent.click(await screen.findByRole("button", { name: "Abrir proyector" }));
+  expect(await screen.findByText("Abierto en las teles")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Abrir proyector" })).not.toBeInTheDocument();
+  expect(calls.calls.map((call) => call.command)).toEqual(["checkSystem", "openProjector", "checkSystem"]);
+});
+
+test("a projector that cannot be opened says why", async () => {
+  await open(
+    {},
+    {
+      checkSystem: () => [
+        { label: "Proyector de OBS", source: "real", status: "problem", detail: "No está abierto.", fix: "openProjector" },
+      ],
+      openProjector: () => Promise.reject("OBS no ve ninguna pantalla en el lugar de las teles."),
+    },
+  );
+  await fireEvent.click(button("Revisar sistema"));
+  await fireEvent.click(await screen.findByRole("button", { name: "Abrir proyector" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("OBS no ve ninguna pantalla");
+  expect(screen.getByText("No está abierto.")).toBeInTheDocument();
+});
+
+test("the sources of the projector are chosen from its scene", async () => {
+  const calls = await openSettings();
+  const values = () =>
+    [...document.querySelectorAll("#projector-sources option")].map((option) => option.getAttribute("value"));
+  await waitFor(() => expect(values()).toEqual(["JW Library", "Zoom 2"]));
+  expect(calls.calls).toContainEqual({ command: "listSceneSources", args: { scene: "Teles" } });
+  await fireEvent.input(screen.getByLabelText("Fuente de JW Library"), { target: { value: "JW Library" } });
+  await fireEvent.input(screen.getByLabelText("Fuente del discursante"), { target: { value: "Zoom 2" } });
+  await fireEvent.input(screen.getByLabelText(/Escena con la imagen/), { target: { value: "Cámara" } });
+  await fireEvent.click(button("Guardar"));
+  const { obs, windows } = savedConfig(calls);
+  expect(obs.sources).toEqual({ jwLibrary: "JW Library", speaker: "Zoom 2", assignment: "" });
+  expect(obs.imageScene).toBe("Cámara");
+  expect(windows.obsProjector).toEqual({ title: "Proyector", process: "obs64", className: "" });
 });

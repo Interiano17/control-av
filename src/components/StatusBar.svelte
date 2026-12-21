@@ -72,7 +72,8 @@
     color: #fff;
   }
 
-  .bar.idle {
+  .bar.idle,
+  .bar.zoomEnded {
     background: #33414f;
   }
 

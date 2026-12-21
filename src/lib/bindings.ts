@@ -18,6 +18,11 @@ export const commands = {
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
+	listSceneSources: (scene: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scene_sources", { scene }, options),
+	/** "Abrir proyector" in "Revisar sistema". */
+	openProjector: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_projector", undefined, options),
+	/** The answer to "¿Cerrar el proyector y dejar JW Library en las teles?". */
+	answerClose: (answer: CloseAnswer, options?: InvokeOptions) => __TAURI_INVOKE<null>("answer_close", { answer }, options),
 	listDisplays: (options?: InvokeOptions) => __TAURI_INVOKE<Display[]>("list_displays", undefined, options),
 	listWindows: (options?: InvokeOptions) => __TAURI_INVOKE<WindowInfo[]>("list_windows", undefined, options),
 	/** Only in the trial app. */
@@ -74,10 +79,12 @@ export const tauriEvents = {
 
 /* Types */
 export type Action = "putSpeaker" | "endSpeech" | "showImage" | "hideImage" | "prepareAssignment" | "cancelAssignment" | "startAssignment" | "endAssignment" | "restore" | 
+/**  "Terminar con Zoom". */
+"endZoom" | 
 /**  "Ya lo terminé a mano". */
 "confirmManual";
 
-export type AppState = { kind: "idle" } | { kind: "speakerOnTv" } | { kind: "imageShown" } | { kind: "assignmentPreparing" } | { kind: "assignmentLive" } | { kind: "error"; step: string; message: string; 
+export type AppState = { kind: "idle" } | { kind: "speakerOnTv" } | { kind: "imageShown" } | { kind: "assignmentPreparing" } | { kind: "assignmentLive" } | { kind: "zoomEnded" } | { kind: "error"; step: string; message: string; 
 /**  The failed step and the ones after it, to finish by hand. */
 remaining: string[]; 
 /**  Where "Ya lo terminé a mano" leads. */
@@ -88,6 +95,9 @@ export type Candidate = {
 	name: string,
 };
 
+/**  Something the volunteer can solve from the check itself. */
+export type CheckFix = "openProjector";
+
 export type CheckItem = {
 	label: string,
 	/**  A green light on something simulated says nothing about the real equipment. */
@@ -95,11 +105,21 @@ export type CheckItem = {
 	status: CheckStatus,
 	/**  What was found, or what to do about it. */
 	detail: string,
+	fix?: CheckFix | null,
 };
 
 export type CheckStatus = "ok" | "problem" | 
 /**  The app cannot check it. The volunteer has to look. */
 "byHand";
+
+/**  The answer to "¿Cerrar el proyector y dejar JW Library en las teles?". */
+export type CloseAnswer = 
+/**  "Terminar con Zoom" and then close the app. */
+"endZoom" | 
+/**  Close the app and leave the projector as it is. */
+"leaveOpen" | 
+/**  Do not close the app. */
+"cancel";
 
 export type Config = {
 	displays: DisplayConfig,
@@ -171,7 +191,9 @@ export type LogEntry = {
 export type LogLevel = "info" | "ok" | "error";
 
 /**  States where nothing is wrong. */
-export type Mode = "idle" | "speakerOnTv" | "imageShown" | "assignmentPreparing" | "assignmentLive";
+export type Mode = "idle" | "speakerOnTv" | "imageShown" | "assignmentPreparing" | "assignmentLive" | 
+/**  "Terminar con Zoom": no projector, and JW Library on the TVs for the rest of the meeting. */
+"zoomEnded";
 
 export type MonitorIds = {
 	app: string,
@@ -184,10 +206,13 @@ export type ObsConfig = {
 	host: string,
 	port: number,
 	password: string,
-	/**  Scene that captures the TVs. */
-	tvScene: string,
+	/**  Scene that the projector shows on the TVs. The app shows one of its sources and hides the rest. */
+	projectorScene: string,
+	/**  Scene that goes to Zoom while an image is shown. It captures the window of JW Library. */
+	imageScene: string,
 	/**  Scene with the webcam, used the rest of the time. */
 	webcamScene: string,
+	sources: ProjectorSources,
 };
 
 export type Participant = {
@@ -195,6 +220,16 @@ export type Participant = {
 	name: string,
 	videoOn: boolean,
 	spotlighted: boolean,
+};
+
+/**
+ *  Sources of the scene of the projector. Speaker and assignment may be the same one, when the
+ *  assignment is seen in the second Zoom window.
+ */
+export type ProjectorSources = {
+	jwLibrary: string,
+	speaker: string,
+	assignment: string,
 };
 
 export type RunningStep = {
@@ -214,7 +249,7 @@ export type ShortcutConfig = {
 /**  A shortcut that could not be used, with the same message its button would give. */
 export type ShortcutRejected = string;
 
-export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
+export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "projectorOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
 
 /**  What the simulator panel shows. */
 export type SimulatorState = {
@@ -223,6 +258,7 @@ export type SimulatorState = {
 	tvConnected: boolean,
 	jwOpen: boolean,
 	secondWindowOpen: boolean,
+	projectorOpen: boolean,
 	scene: string,
 	onTv: string,
 	participants: Participant[],
@@ -257,6 +293,8 @@ export type Snapshot = {
 	update?: UpdateOffer | null,
 	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
 	zoomTask?: string | null,
+	/**  The app was asked to close with the projector open: "¿Cerrar el proyector…?". */
+	closeQuestion: boolean,
 	sources: Sources,
 	/**  This is the trial app, which has some options of its own. */
 	trial: boolean,
@@ -341,6 +379,8 @@ export type WindowsConfig = {
 	zoomToolbarClass: string,
 	/**  Title that the app gives to the second window, so OBS can tell it from the main one. */
 	zoomSecondTitle: string,
+	/**  A full screen projector of OBS. It is also recognized by filling the screen of the TVs. */
+	obsProjector: WindowPattern,
 };
 
 export type ZoomConfig = {
@@ -397,6 +437,9 @@ export type MockCommandHandlers = {
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
     listScenes: () => string[] | Promise<string[]>,
+    listSceneSources: (args: { scene: string }) => string[] | Promise<string[]>,
+    openProjector: () => null | Promise<null>,
+    answerClose: (args: { answer: CloseAnswer }) => null | Promise<null>,
     listDisplays: () => Display[] | Promise<Display[]>,
     listWindows: () => WindowInfo[] | Promise<WindowInfo[]>,
     testWindow: (args: { role: WindowRole; test: WindowTest }) => null | Promise<null>,
@@ -500,6 +543,9 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "get_config": calls.push({ command: "getConfig", args }); return mockCommandHandler(mockHandlers.getConfig, "get_config", args);
             case "save_config": calls.push({ command: "saveConfig", args }); return mockCommandHandler(mockHandlers.saveConfig, "save_config", args);
             case "list_scenes": calls.push({ command: "listScenes", args }); return mockCommandHandler(mockHandlers.listScenes, "list_scenes", args);
+            case "list_scene_sources": calls.push({ command: "listSceneSources", args }); return mockCommandHandler(mockHandlers.listSceneSources, "list_scene_sources", args);
+            case "open_projector": calls.push({ command: "openProjector", args }); return mockCommandHandler(mockHandlers.openProjector, "open_projector", args);
+            case "answer_close": calls.push({ command: "answerClose", args }); return mockCommandHandler(mockHandlers.answerClose, "answer_close", args);
             case "list_displays": calls.push({ command: "listDisplays", args }); return mockCommandHandler(mockHandlers.listDisplays, "list_displays", args);
             case "list_windows": calls.push({ command: "listWindows", args }); return mockCommandHandler(mockHandlers.listWindows, "list_windows", args);
             case "test_window": calls.push({ command: "testWindow", args }); return mockCommandHandler(mockHandlers.testWindow, "test_window", args);
