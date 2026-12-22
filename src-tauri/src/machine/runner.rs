@@ -16,10 +16,11 @@ use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile};
 use crate::names::{resolve, Candidate, Slot};
-use crate::platform::{Display, Platform, Sources, WindowInfo};
+use crate::platform::{Display, Platform, Sources, WindowInfo, ZoomUse};
 
 mod updates;
 pub mod window_test;
+pub mod zoom_test;
 
 use updates::{PendingUpdate, UpdateOffer, UpdateStage};
 
@@ -176,7 +177,8 @@ impl Engine {
         let assignments = AssignmentsFile::new(dir);
         let (config, warning) = config_file.load();
         let saved_assignments = assignments.list(&this_week());
-        let zoom_by_hand = platform.zoom.is_none();
+        // Zoom may be read and still be done by hand, as in the trial app before it can spotlight.
+        let zoom_by_hand = platform.zoom_use() != ZoomUse::Controls;
         Self {
             platform,
             ignore_meeting: false,
@@ -255,7 +257,7 @@ impl Engine {
         let names = clean_names(names)?;
         self.run_with(Action::PrepareAssignment, |inner| {
             inner.chosen = vec![None; names.len()];
-            inner.slots = resolve(&names, &[], &[], "");
+            inner.slots = resolve(&names, &[], &[]);
             inner.names = names;
         })
         .await?;
@@ -374,7 +376,7 @@ impl Engine {
         let health = checks::health(&self.platform, &config).await;
         // If Zoom cannot be read nobody counts as ready, so the assignment cannot start.
         let participants = match &self.platform.zoom {
-            Some(zoom) if preparing => within(READ_LIMIT, zoom.participants()).await.unwrap_or_default(),
+            Some(zoom) if preparing => within(READ_LIMIT, zoom.participants(&config)).await.unwrap_or_default(),
             _ => vec![],
         };
 
@@ -390,7 +392,7 @@ impl Engine {
             // The state may have moved on while reading.
             let still_preparing = inner.state == AppState::AssignmentPreparing && inner.running.is_none();
             if preparing && still_preparing && inner.names == names {
-                let slots = resolve(&names, &inner.chosen, &participants, &config.zoom.own_name);
+                let slots = resolve(&names, &inner.chosen, &participants);
                 changed |= inner.slots != slots;
                 inner.slots = slots;
             }

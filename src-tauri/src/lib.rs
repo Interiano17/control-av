@@ -45,6 +45,7 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::list_windows,
             commands::test_window,
             commands::shown_on_tv,
+            commands::read_zoom,
             commands::install_update,
             commands::dismiss_update,
             commands::get_simulator,

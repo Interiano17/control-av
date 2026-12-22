@@ -50,6 +50,18 @@ impl Lab {
         Self { engine: Arc::new(engine), system, seen: Arc::default() }
     }
 
+    /// Zoom is read, as in the trial app before it can spotlight, but spotlights are by hand.
+    fn reading_zoom() -> Self {
+        let system = MockSystem::new(Duration::from_millis(50));
+        let platform = Platform {
+            sources: Sources { zoom: Source::ByHand, ..Sources::SIMULATED },
+            trial: true,
+            ..system.platform()
+        };
+        let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
+        Self { engine: Arc::new(engine), system, seen: Arc::default() }
+    }
+
     fn state(&self) -> AppState {
         self.engine.snapshot().state
     }
@@ -381,6 +393,8 @@ async fn the_system_check_reports_each_problem() {
             // Without the TVs it cannot be on them.
             "Proyector de OBS",
             "Reunión de Zoom",
+            // Out of a meeting there is nobody to read.
+            "Panel de participantes",
             "Nuestra cámara en Zoom",
             "Segunda ventana de Zoom",
             "Ventana multimedia de JW Library",
@@ -1029,4 +1043,77 @@ async fn closing_the_app_with_the_projector_open_asks_first() {
     assert_eq!(lab.engine.answer_close(CloseAnswer::LeaveOpen).await, Ok(true));
     assert_eq!(lab.engine.request_close().await, Closing::Now);
     assert!(lab.system.take_changes().is_empty(), "nothing without asking");
+}
+
+#[tokio::test(start_paused = true)]
+async fn reading_zoom_still_leaves_the_spotlights_by_hand() {
+    let lab = Lab::reading_zoom();
+    assert!(!lab.engine.snapshot().allowed.contains(&Action::PrepareAssignment));
+    lab.go_to(Mode::ImageShown).await;
+    assert!(lab.engine.snapshot().zoom_task.unwrap().contains("destaca nuestra cámara"));
+    assert!(lab.system.spotlighted().is_empty(), "the app must not spotlight yet");
+
+    let items = lab.engine.check_system().await;
+    let zoom: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            ["Reunión de Zoom", "Panel de participantes", "Nuestra cámara en Zoom"].contains(&item.label.as_str())
+        })
+        .map(|item| (item.label.as_str(), item.status, item.source))
+        .collect();
+    assert_eq!(
+        zoom,
+        // Only the real Zoom is read while spotlights are by hand, so that is what the lights say.
+        [
+            ("Reunión de Zoom", CheckStatus::Ok, Source::Real),
+            ("Panel de participantes", CheckStatus::Ok, Source::Real),
+            ("Nuestra cámara en Zoom", CheckStatus::Ok, Source::Real),
+        ]
+    );
+    assert!(items.iter().all(|item| item.status == CheckStatus::Ok), "the assignment source is not needed yet");
+    assert_eq!(lab.engine.snapshot().health.zoom, Some(true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_doubt_about_our_row_stops_before_spotlighting() {
+    let lab = Lab::new();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    let mut people = lab.system.simulator_state().participants;
+    people[0].doubt = Some("Su fila no dice si la cámara está encendida.".into());
+    people[0].video_on = false;
+    lab.system.set_participants(people);
+
+    let camera = lab.engine.check_system().await.into_iter().find(|item| item.label == "Nuestra cámara en Zoom");
+    assert!(camera.is_some_and(|item| item.status == CheckStatus::Problem && item.detail.contains("no dice")));
+    lab.run(Action::ShowImage).await;
+    let AppState::Error { step, message, .. } = lab.state() else { panic!("it should stop") };
+    assert_eq!(step, "Destacar nuestra cámara en Zoom");
+    assert!(message.contains("no dice"), "{message}");
+    assert!(lab.system.spotlighted().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_panel_on_the_tvs_is_not_read() {
+    let lab = Lab::new();
+    lab.system.move_panel(crate::platform::desk::Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
+    let panel = lab.engine.check_system().await.into_iter().find(|item| item.label == "Panel de participantes");
+    assert!(panel.is_some_and(|item| item.status == CheckStatus::Problem));
+    lab.engine.prepare(&["Carlos Méndez".into()]).await.unwrap();
+    assert!(lab.engine.snapshot().slots.iter().all(|slot| slot.ready().is_none()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_zoom_test_reads_without_touching_zoom() {
+    assert!(Lab::new().engine.read_zoom().await.is_err(), "only in the trial app");
+    let lab = Lab::reading_zoom();
+    let reading = lab.engine.read_zoom().await.unwrap();
+    assert!(reading.in_meeting);
+    let me: Vec<&str> =
+        reading.participants.iter().filter(|person| person.me).map(|person| person.name.as_str()).collect();
+    assert_eq!(me, ["Audio y Video (Yo)"]);
+    assert!(lab.system.take_changes().is_empty());
+
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    assert_eq!(lab.engine.read_zoom().await.unwrap().participants, []);
+    assert!(Lab::with_zoom_by_hand().engine.read_zoom().await.is_err());
 }

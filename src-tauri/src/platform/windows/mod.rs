@@ -2,6 +2,7 @@
 
 pub mod displays;
 pub mod manager;
+pub mod zoom;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

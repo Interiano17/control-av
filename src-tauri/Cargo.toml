@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 [features]
 # Controls the real equipment. Only for the trial app: `scripts/check-release.mjs` stops a release
 # that turns it on. See docs/releasing.md.
-real-equipment = ["dep:obws", "dep:tauri-plugin-global-shortcut", "dep:windows"]
+real-equipment = ["dep:obws", "dep:tauri-plugin-global-shortcut", "dep:uiautomation", "dep:windows"]
 
 [dependencies]
 async-trait = "0.1"
@@ -34,6 +34,9 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+# Reads Zoom. It brings its own version of `windows`; nothing of it is mixed with ours. Its default
+# features stay: without them it does not build.
+uiautomation = { version = "0.26", optional = true }
 windows = { version = "0.62", optional = true, features = [
   "Win32_Devices_Display",
   "Win32_Foundation",

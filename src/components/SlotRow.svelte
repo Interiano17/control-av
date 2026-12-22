@@ -25,6 +25,8 @@
         return "Es la misma persona que arriba. Revisa los nombres.";
       case "ambiguous":
         return "¿Quién es? Elige a la persona correcta:";
+      case "doubt":
+        return `${status.reason} La app no puede destacar a esta persona.`;
     }
   });
 </script>

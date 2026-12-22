@@ -11,6 +11,7 @@
   import SystemCheck from "./components/SystemCheck.svelte";
   import UpdateNotice from "./components/UpdateNotice.svelte";
   import WindowTests from "./components/WindowTests.svelte";
+  import ZoomTests from "./components/ZoomTests.svelte";
   import ZoomTask from "./components/ZoomTask.svelte";
   import { createApp, errorText } from "./lib/app-state.svelte";
 
@@ -73,6 +74,7 @@
       <ActionLog entries={snapshot.log} />
       {#if snapshot.trial}
         <WindowTests {snapshot} />
+        <ZoomTests />
       {/if}
       {#if app.simulator}
         <SimulatorPanel {app} simulator={app.simulator} sources={snapshot.sources} />

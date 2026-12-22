@@ -267,9 +267,12 @@ const config: Config = {
   },
   timer: { program: "", absent: false },
   zoom: {
-    ownName: "",
     assignmentWindow: "main",
-    moreMenu: "",
+    moreOptions: "",
+    meMarker: "",
+    videoOn: "",
+    videoOff: "",
+    stopVideo: "",
     spotlight: "",
     addSpotlight: "",
     removeSpotlight: "",
@@ -402,6 +405,47 @@ test("the trial app can say that there is no timer", async () => {
 test("windows are tested one by one only in the trial app", async () => {
   await open();
   expect(screen.queryByText(/Probar ventanas/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Probar Zoom/)).not.toBeInTheDocument();
+});
+
+test("the Zoom test lists what the app understands of each participant", async () => {
+  const person = { me: false, videoOn: false, doubt: null, spotlighted: false };
+  const calls = await open(
+    { trial: true },
+    {
+      readZoom: () => ({
+        inMeeting: true,
+        milliseconds: 420,
+        participants: [
+          { ...person, id: "Sala", name: "Sala", me: true, videoOn: true },
+          { ...person, id: "iPhone", name: "iPhone", doubt: "Hay otro participante con el mismo nombre." },
+        ],
+      }),
+    },
+  );
+  await fireEvent.click(screen.getByText(/Probar Zoom/));
+  await fireEvent.click(button("Leer participantes"));
+  expect(await screen.findByText("Sala (esta laptop)")).toBeInTheDocument();
+  expect(screen.getByText(/2 participantes, leídos en 0,4 s/)).toBeInTheDocument();
+  expect(screen.getByText("Encendida")).toBeInTheDocument();
+  expect(screen.getByText("No se sabe")).toBeInTheDocument();
+  expect(screen.getByText("Hay otro participante con el mismo nombre.")).toBeInTheDocument();
+  expect(calls.calls).toEqual([{ command: "readZoom", args: {} }]);
+});
+
+test("a person Zoom leaves in doubt cannot be chosen for an assignment", async () => {
+  await open({
+    state: { kind: "assignmentPreparing" },
+    allowed: ["cancelAssignment", "restore"],
+    slots: [
+      {
+        name: "iPhone",
+        status: { kind: "doubt", participant: { id: "iPhone", name: "iPhone" }, reason: "Hay otro con el mismo nombre." },
+      },
+    ],
+  });
+  expect(screen.getByText(/Hay otro con el mismo nombre. La app no puede destacar/)).toBeInTheDocument();
+  expect(button("Iniciar asignación")).toBeDisabled();
 });
 
 test("a window test says how it went and what is on the TVs", async () => {

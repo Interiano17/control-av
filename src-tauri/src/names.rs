@@ -27,11 +27,6 @@ pub fn words(name: &str) -> Vec<String> {
     plain.split_whitespace().skip_while(|word| PREFIXES.contains(word)).map(str::to_string).collect()
 }
 
-pub fn same_name(a: &str, b: &str) -> bool {
-    let a = words(a);
-    !a.is_empty() && a == words(b)
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct Candidate {
     pub id: String,
@@ -58,6 +53,11 @@ pub enum SlotStatus {
     },
     CameraOff {
         participant: Candidate,
+    },
+    /// Zoom left a doubt about this person, so the app does not act on them.
+    Doubt {
+        participant: Candidate,
+        reason: String,
     },
     Ready {
         participant: Candidate,
@@ -109,10 +109,10 @@ fn find<'a>(typed: &str, participants: &[&'a Participant]) -> Match<'a> {
     }
 }
 
-/// Finds who each typed name is. `chosen` holds the ids picked by the volunteer.
-pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Participant], own_name: &str) -> Vec<Slot> {
-    let others: Vec<&Participant> =
-        participants.iter().filter(|participant| !same_name(&participant.name, own_name)).collect();
+/// Finds who each typed name is. `chosen` holds the ids picked by the volunteer. This laptop is never
+/// one of them.
+pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Participant]) -> Vec<Slot> {
+    let others: Vec<&Participant> = participants.iter().filter(|participant| !participant.me).collect();
     let mut taken: Vec<String> = Vec::new();
     names
         .iter()
@@ -136,7 +136,9 @@ pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Part
                 }
                 Match::One(participant) => {
                     taken.push(participant.id.clone());
-                    if participant.video_on {
+                    if let Some(reason) = &participant.doubt {
+                        SlotStatus::Doubt { participant: participant.into(), reason: reason.clone() }
+                    } else if participant.video_on {
                         SlotStatus::Ready { participant: participant.into() }
                     } else {
                         SlotStatus::CameraOff { participant: participant.into() }
@@ -158,14 +160,16 @@ mod tests {
             .map(|(index, (name, video_on))| Participant {
                 id: format!("p{index}"),
                 name: name.to_string(),
+                me: false,
                 video_on: *video_on,
+                doubt: None,
                 spotlighted: false,
             })
             .collect()
     }
 
     fn status(typed: &str, list: &[(&str, bool)]) -> SlotStatus {
-        resolve(&[typed.to_string()], &[None], &people(list), "Audio y Video").remove(0).status
+        resolve(&[typed.to_string()], &[None], &people(list)).remove(0).status
     }
 
     fn is_ready(status: SlotStatus, id: &str) -> bool {
@@ -210,19 +214,34 @@ mod tests {
         let names = ["Ana".to_string()];
         let chosen = [Some("p1".to_string())];
         let list = people(&[("Ana López", true), ("Ana Ruiz", true)]);
-        assert!(is_ready(resolve(&names, &chosen, &list, "").remove(0).status, "p1"));
-        assert!(is_ready(resolve(&names, &chosen, &list[..1], "").remove(0).status, "p0"));
+        assert!(is_ready(resolve(&names, &chosen, &list).remove(0).status, "p1"));
+        assert!(is_ready(resolve(&names, &chosen, &list[..1]).remove(0).status, "p0"));
     }
 
     #[test]
-    fn never_offers_the_own_camera() {
-        assert_eq!(status("Audio", &[("Audio y Video (Yo)", true)]), SlotStatus::NotFound);
+    fn never_offers_this_laptop() {
+        let mut list = people(&[("Audio y Video", true), ("Ana", true)]);
+        list[0].me = true;
+        assert_eq!(resolve(&["Audio".into()], &[None], &list).remove(0).status, SlotStatus::NotFound);
+        list[1].me = true;
+        assert_eq!(resolve(&["Ana".into()], &[None], &list).remove(0).status, SlotStatus::NotFound);
+    }
+
+    #[test]
+    fn a_doubted_person_is_never_ready() {
+        let mut list = people(&[("iPhone", true), ("iPhone", true)]);
+        for person in &mut list {
+            person.doubt = Some("Hay otro participante con el mismo nombre.".into());
+        }
+        let slots = resolve(&["iPhone".into()], &[Some("p1".into())], &list);
+        assert!(matches!(&slots[0].status, SlotStatus::Doubt { reason, .. } if reason.contains("mismo nombre")));
+        assert!(slots[0].ready().is_none());
     }
 
     #[test]
     fn reports_camera_and_repeated_person() {
         assert!(matches!(status("Ana", &[("Ana", false)]), SlotStatus::CameraOff { .. }));
-        let slots = resolve(&["Ana".into(), "López".into()], &[None, None], &people(&[("Ana López", true)]), "");
+        let slots = resolve(&["Ana".into(), "López".into()], &[None, None], &people(&[("Ana López", true)]));
         assert!(slots[0].ready().is_some());
         assert!(matches!(slots[1].status, SlotStatus::SameAsOther { .. }));
     }

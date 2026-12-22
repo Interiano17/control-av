@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::config::{ObsConfig, ShortcutConfig, WindowPattern};
+use crate::config::{Config, ObsConfig, ShortcutConfig, WindowPattern};
 use desk::Placement;
 use mock::MockSystem;
 use timer_guard::TimerGuard;
@@ -24,6 +24,7 @@ pub mod shortcuts;
 pub mod timer_guard;
 #[cfg(all(windows, feature = "real-equipment"))]
 mod windows;
+pub mod zoom_panel;
 
 /// Where the answers of each part come from, so the interface never passes one off as another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -153,9 +154,15 @@ pub struct CaptureTarget {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Participant {
+    /// Zoom gives no identifier: the real one uses the name, which is why repeated names are a doubt.
     pub id: String,
     pub name: String,
+    /// This laptop, marked "yo" by Zoom.
+    pub me: bool,
+    /// `false` while there is a doubt about it.
     pub video_on: bool,
+    /// Why the app must not act on this person, in words for the volunteer.
+    pub doubt: Option<String>,
     pub spotlighted: bool,
 }
 
@@ -220,8 +227,10 @@ pub trait WindowManager: Send + Sync {
 #[async_trait]
 pub trait ZoomController: Send + Sync {
     /// `false` also when Zoom is closed. An error means it could not be known.
-    async fn in_meeting(&self) -> Result<bool>;
-    async fn participants(&self) -> Result<Vec<Participant>>;
+    async fn in_meeting(&self, config: &Config) -> Result<bool>;
+    /// Reads the participants panel, and refuses if it is on the screen of the TVs or of the timer
+    /// (`zoom_panel::locate`).
+    async fn participants(&self, config: &Config) -> Result<Vec<Participant>>;
     /// Spotlights one person and replaces any other spotlight.
     async fn spotlight(&self, id: &str) -> Result<()>;
     async fn add_spotlight(&self, id: &str) -> Result<()>;
@@ -250,8 +259,9 @@ pub struct Platform {
     pub obs: Arc<dyn Obs>,
     pub displays: Arc<dyn Displays>,
     pub windows: Arc<dyn WindowManager>,
-    /// `None` while the volunteer does it by hand. A simulated Zoom next to real equipment would
-    /// say that somebody was spotlighted when nothing happened.
+    /// `None` while the volunteer does everything in Zoom. A simulated Zoom next to real equipment
+    /// would say that somebody was spotlighted when nothing happened. With `sources.zoom` by hand it
+    /// is only read (`zoom_use`).
     pub zoom: Option<Arc<dyn ZoomController>>,
     pub updater: Arc<dyn Updater>,
     /// `None` unless this is the trial app, so the published one never takes keys from other programs.
@@ -259,6 +269,35 @@ pub struct Platform {
     pub sources: Sources,
     /// This is the trial app: windows can be tested one by one, and the computer may have no timer.
     pub trial: bool,
+}
+
+/// How much of Zoom the app takes care of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomUse {
+    /// The volunteer does everything in Zoom.
+    ByHand,
+    /// The app reads the participants, and the volunteer spotlights.
+    Reads,
+    Controls,
+}
+
+impl Platform {
+    pub fn zoom_use(&self) -> ZoomUse {
+        match (&self.zoom, self.sources.zoom) {
+            (None, _) => ZoomUse::ByHand,
+            (Some(_), Source::ByHand) => ZoomUse::Reads,
+            (Some(_), _) => ZoomUse::Controls,
+        }
+    }
+
+    /// Where the readings of Zoom come from, for the lights of "Revisar sistema".
+    pub fn zoom_reading(&self) -> Source {
+        match self.sources.zoom {
+            Source::Simulated => Source::Simulated,
+            _ if self.zoom.is_some() => Source::Real,
+            _ => Source::ByHand,
+        }
+    }
 }
 
 /// The parts this build uses. The only place that decides what is real.
@@ -278,13 +317,19 @@ pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
         trial: true,
         ..simulated
     };
-    // Screens and windows go together: a real window cannot be on a simulated screen.
+    // Screens and windows go together: a real window cannot be on a simulated screen. Zoom is read
+    // through the real windows, and spotlights are still by hand.
     #[cfg(windows)]
-    let platform = Platform {
-        displays: Arc::new(windows::displays::WindowsDisplays),
-        windows: Arc::new(windows::manager::WindowsManager::default()),
-        sources: Sources { displays: Source::Real, windows: Source::Real, ..platform.sources },
-        ..platform
+    let platform = {
+        let manager: Arc<dyn WindowManager> = Arc::new(windows::manager::WindowsManager::default());
+        let screens: Arc<dyn Displays> = Arc::new(windows::displays::WindowsDisplays);
+        Platform {
+            zoom: Some(Arc::new(windows::zoom::UiaZoom::new(manager.clone(), screens.clone()))),
+            displays: screens,
+            windows: manager,
+            sources: Sources { displays: Source::Real, windows: Source::Real, ..platform.sources },
+            ..platform
+        }
     };
     platform
 }

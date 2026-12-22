@@ -28,6 +28,8 @@ export const commands = {
 	/** Only in the trial app. */
 	testWindow: (role: WindowRole, test: WindowTest, options?: InvokeOptions) => __TAURI_INVOKE<null>("test_window", { role, test }, options),
 	shownOnTv: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("shown_on_tv", undefined, options),
+	/** "Probar Zoom", only in the trial app. */
+	readZoom: (options?: InvokeOptions) => __TAURI_INVOKE<ZoomReading>("read_zoom", undefined, options),
 	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 	dismissUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_update", undefined, options),
 	/** `None` outside development builds, or when nothing is simulated. It hides the simulator panel. */
@@ -216,9 +218,15 @@ export type ObsConfig = {
 };
 
 export type Participant = {
+	/**  Zoom gives no identifier: the real one uses the name, which is why repeated names are a doubt. */
 	id: string,
 	name: string,
+	/**  This laptop, marked "yo" by Zoom. */
+	me: boolean,
+	/**  `false` while there is a doubt about it. */
 	videoOn: boolean,
+	/**  Why the app must not act on this person, in words for the volunteer. */
+	doubt?: string | null,
 	spotlighted: boolean,
 };
 
@@ -274,7 +282,9 @@ export type SlotStatus = { kind: "notFound" } |
 /**  The volunteer has to choose. The app never guesses. */
 { kind: "ambiguous"; candidates: Candidate[] } | 
 /**  Both names point to the same person. */
-{ kind: "sameAsOther"; participant: Candidate } | { kind: "cameraOff"; participant: Candidate } | { kind: "ready"; participant: Candidate };
+{ kind: "sameAsOther"; participant: Candidate } | { kind: "cameraOff"; participant: Candidate } | 
+/**  Zoom left a doubt about this person, so the app does not act on them. */
+{ kind: "doubt"; participant: Candidate; reason: string } | { kind: "ready"; participant: Candidate };
 
 /**  Everything the interface needs to draw itself. */
 export type Snapshot = {
@@ -383,15 +393,30 @@ export type WindowsConfig = {
 	obsProjector: WindowPattern,
 };
 
+/**  What the app reads and chooses in Zoom. The texts depend on the language and the version of Zoom. */
 export type ZoomConfig = {
-	/**  Name of this laptop in the meeting (the OBS virtual camera). */
-	ownName: string,
 	/**  Window shown on the TVs during an assignment. */
 	assignmentWindow: ZoomWindow,
-	moreMenu: string,
+	/**  Start of the menu button of each participant, followed by the name: "Más opciones para Ana". */
+	moreOptions: string,
+	/**  Word that marks this laptop in the participants panel, as in "(Anfitrión, yo)". */
+	meMarker: string,
+	/**  What the row of a participant says when the camera is on. */
+	videoOn: string,
+	/**  What the row of a participant says when the camera is off. */
+	videoOff: string,
+	/**  Button of the row that only appears while the camera is on. */
+	stopVideo: string,
 	spotlight: string,
 	addSpotlight: string,
 	removeSpotlight: string,
+};
+
+export type ZoomReading = {
+	inMeeting: boolean,
+	participants: Participant[],
+	/**  How long reading the panel took, to know how it goes with many participants. */
+	milliseconds: number,
 };
 
 export type ZoomWindow = "main" | "second";
@@ -444,6 +469,7 @@ export type MockCommandHandlers = {
     listWindows: () => WindowInfo[] | Promise<WindowInfo[]>,
     testWindow: (args: { role: WindowRole; test: WindowTest }) => null | Promise<null>,
     shownOnTv: () => string | null | Promise<string | null>,
+    readZoom: () => ZoomReading | Promise<ZoomReading>,
     installUpdate: () => null | Promise<null>,
     dismissUpdate: () => void | Promise<void>,
     getSimulator: () => SimulatorState | null | Promise<SimulatorState | null>,
@@ -550,6 +576,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "list_windows": calls.push({ command: "listWindows", args }); return mockCommandHandler(mockHandlers.listWindows, "list_windows", args);
             case "test_window": calls.push({ command: "testWindow", args }); return mockCommandHandler(mockHandlers.testWindow, "test_window", args);
             case "shown_on_tv": calls.push({ command: "shownOnTv", args }); return mockCommandHandler(mockHandlers.shownOnTv, "shown_on_tv", args);
+            case "read_zoom": calls.push({ command: "readZoom", args }); return mockCommandHandler(mockHandlers.readZoom, "read_zoom", args);
             case "install_update": calls.push({ command: "installUpdate", args }); return mockCommandHandler(mockHandlers.installUpdate, "install_update", args);
             case "dismiss_update": calls.push({ command: "dismissUpdate", args }); return mockCommandHandler(mockHandlers.dismissUpdate, "dismiss_update", args);
             case "get_simulator": calls.push({ command: "getSimulator", args }); return mockCommandHandler(mockHandlers.getSimulator, "get_simulator", args);

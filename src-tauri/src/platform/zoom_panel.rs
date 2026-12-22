@@ -1,0 +1,211 @@
+//! How the participants panel of Zoom is read. Zoom gives no identifiers, so everything is found by
+//! the type of each element, where it is and its text. The real reading turns UI Automation into a
+//! `Node` tree, and these rules, tested with invented trees, decide what it means.
+
+// Only the real Zoom reads a tree. Elsewhere the rules are still built, to be tested.
+#![cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
+
+use crate::config::{Config, WindowPattern, WindowRole, ZoomConfig};
+use crate::platform::{Displays, Participant, PlatformError, Result, WindowManager, WindowRef};
+
+/// The types of element that matter. The rest are `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    List,
+    ListItem,
+    Text,
+    Button,
+    SplitButton,
+    Other,
+}
+
+/// One element of the panel, with what UI Automation says of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub kind: Kind,
+    pub name: String,
+    pub enabled: bool,
+    pub children: Vec<Node>,
+}
+
+fn other(message: impl Into<String>) -> PlatformError {
+    PlatformError::Other(message.into())
+}
+
+/// Any meeting window of Zoom, the main one or the second one.
+pub fn meeting_pattern(config: &Config) -> Result<WindowPattern> {
+    let pattern = WindowPattern { owns: None, ..config.windows.pattern(WindowRole::ZoomMain) };
+    if pattern.is_empty() {
+        return Err(other(format!("Falta indicar en Configuración: {}.", WindowRole::ZoomMain.label())));
+    }
+    Ok(pattern)
+}
+
+/// The panel, only if it is away from the TVs and the timer: the menus that the app opens appear next
+/// to it. `trial` is whether this build lets a computer have no timer.
+pub async fn locate(
+    windows: &dyn WindowManager,
+    displays: &dyn Displays,
+    config: &Config,
+    trial: bool,
+) -> Result<WindowRef> {
+    let role = WindowRole::ZoomParticipants;
+    let pattern = config.windows.pattern(role);
+    if pattern.is_empty() {
+        return Err(other(format!("Falta indicar en Configuración: {}.", role.label())));
+    }
+    let panel = windows.find(&pattern).await?.ok_or_else(|| {
+        other("No se encontró el panel de participantes de Zoom. Ábrelo, sepáralo con «Separar» y déjalo en el monitor del equipo AV.")
+    })?;
+    let area = windows.placement(&panel).await?.area;
+    let screens = displays.list().await?;
+    let tv = config.displays.find_tv(&screens)?;
+    let mut forbidden = vec![(tv, "las teles")];
+    if !(trial && config.timer.absent) {
+        forbidden.push((config.displays.find_timer(&screens)?, "el timer"));
+    }
+    if let Some((_, what)) = forbidden.iter().find(|(screen, _)| area.touches(screen.area())) {
+        return Err(other(format!(
+            "El panel de participantes de Zoom toca la pantalla de {what}, y ahí la app no lo usa. Muévelo al monitor del equipo AV."
+        )));
+    }
+    Ok(panel)
+}
+
+/// Every participant in the panel, in its order. A header, someone in the waiting room or the button
+/// for all the participants is not one: a participant is a row with its own menu button.
+pub fn participants(panel: &Node, texts: &ZoomConfig) -> Result<Vec<Participant>> {
+    let missing: Vec<&str> =
+        texts.reading_texts().into_iter().filter(|(text, _)| text.is_empty()).map(|(_, label)| label).collect();
+    if !missing.is_empty() {
+        return Err(other(format!("Falta indicar en Configuración: {}.", missing.join(", "))));
+    }
+    let mut rows = Vec::new();
+    collect_rows(panel, &mut rows);
+    let mut people: Vec<Participant> = rows.into_iter().filter_map(|row| read_row(row, texts)).collect();
+    let names: Vec<String> = people.iter().map(|person| person.name.clone()).collect();
+    for person in &mut people {
+        if names.iter().filter(|name| **name == person.name).count() > 1 {
+            add_doubt(person, "Hay otro participante con el mismo nombre, y Zoom no da cómo distinguirlos.");
+        }
+    }
+    Ok(people)
+}
+
+/// The app does not act on someone it doubts, so the camera does not count either.
+fn add_doubt(person: &mut Participant, doubt: &str) {
+    person.doubt = Some(match person.doubt.take() {
+        Some(before) => format!("{before} {doubt}"),
+        None => doubt.into(),
+    });
+    person.video_on = false;
+}
+
+fn collect_rows<'a>(node: &'a Node, rows: &mut Vec<&'a Node>) {
+    if node.kind == Kind::ListItem {
+        rows.push(node);
+    }
+    for child in &node.children {
+        collect_rows(child, rows);
+    }
+}
+
+/// What is inside a row, in order, without the rows that could be inside it.
+fn inside<'a>(node: &'a Node, found: &mut Vec<&'a Node>) {
+    for child in &node.children {
+        if child.kind != Kind::ListItem {
+            found.push(child);
+            inside(child, found);
+        }
+    }
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// "Más opciones para Ana López" gives "Ana López".
+fn menu_owner<'a>(button: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = button.trim().strip_prefix(prefix)?.strip_prefix(' ')?.trim();
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// "(Anfitrión, yo)" has the mark of this laptop.
+fn has_mark(text: &str, mark: &str) -> bool {
+    let text = text.trim().trim_start_matches('(').trim_end_matches(')');
+    text.split(',').any(|word| same_text(word, mark))
+}
+
+fn read_row(row: &Node, texts: &ZoomConfig) -> Option<Participant> {
+    let mut found = Vec::new();
+    inside(row, &mut found);
+    let prefix = texts.more_options.trim();
+    let menus: Vec<&str> = found
+        .iter()
+        .filter(|node| node.kind == Kind::SplitButton)
+        .filter_map(|node| menu_owner(&node.name, prefix))
+        .collect();
+    let shown: Vec<&str> = found
+        .iter()
+        .filter(|node| node.kind == Kind::Text)
+        .map(|node| node.name.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+
+    let mut doubts = Vec::new();
+    let name = match (menus.as_slice(), shown.first()) {
+        ([], _) => return None,
+        ([menu], Some(first)) if menu == first => *first,
+        ([menu], first) => {
+            doubts.push(format!("Zoom muestra «{}», pero su menú dice «{menu}».", first.unwrap_or(&"")));
+            *menu
+        }
+        ([menu, ..], first) => {
+            doubts.push("Su fila tiene más de un menú de participante.".to_string());
+            first.unwrap_or(menu)
+        }
+    };
+    let me = shown.iter().skip(1).any(|text| has_mark(text, texts.me_marker.trim()));
+
+    // The row says it in its own name, after the name of the person, and only an open camera has a
+    // button to stop it.
+    let said = row.name.trim().strip_prefix(name).unwrap_or(&row.name);
+    let says = |text: &str| said.split(',').any(|part| same_text(part, text));
+    let (on, off) = (says(&texts.video_on), says(&texts.video_off));
+    let button = found.iter().any(|node| node.kind == Kind::Button && same_text(&node.name, &texts.stop_video));
+    let (video_on, camera_doubt) = match (on, off, button) {
+        (true, false, true) => (true, None),
+        (false, true, false) => (false, None),
+        (true, false, false) => (
+            false,
+            Some(format!(
+                "Su fila dice «{}», pero no tiene el botón «{}».",
+                texts.video_on.trim(),
+                texts.stop_video.trim()
+            )),
+        ),
+        (false, true, true) => (
+            false,
+            Some(format!(
+                "Su fila dice «{}», pero tiene el botón «{}».",
+                texts.video_off.trim(),
+                texts.stop_video.trim()
+            )),
+        ),
+        _ => (false, Some("Su fila no dice si la cámara está encendida.".to_string())),
+    };
+    doubts.extend(camera_doubt);
+
+    Some(Participant {
+        id: name.into(),
+        name: name.into(),
+        me,
+        video_on: video_on && doubts.is_empty(),
+        doubt: (!doubts.is_empty()).then(|| doubts.join(" ")),
+        spotlighted: false,
+    })
+}
+
+#[cfg(test)]
+#[path = "zoom_panel_tests.rs"]
+mod tests;

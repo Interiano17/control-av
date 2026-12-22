@@ -11,7 +11,7 @@ use crate::config::{Config, TvSource, WindowPattern, WindowRole, ZoomWindow};
 use crate::machine::sequences::{own_participant, within, Context};
 use crate::machine::zoom_windows::second_window;
 use crate::platform::timer_guard::{same_program, TimerGuard};
-use crate::platform::{Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController};
+use crate::platform::{Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController, ZoomUse};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -61,7 +61,7 @@ pub async fn health(platform: &Platform, config: &Config) -> Health {
     };
     let zoom = async {
         match &platform.zoom {
-            Some(zoom) => Some(within(LIMIT, zoom.in_meeting()).await.unwrap_or(false)),
+            Some(zoom) => Some(within(LIMIT, zoom.in_meeting(config)).await.unwrap_or(false)),
             None => None,
         }
     };
@@ -110,7 +110,7 @@ async fn check_projector_sources(platform: &Platform, config: &Config) -> Result
     let scene = config.obs.projector_scene.trim();
     let wanted: Vec<&str> = TvSource::ALL.iter().map(|source| config.obs.sources.get(*source)).collect();
     // The one of the assignment is only needed where the app can do assignments.
-    let needed = if platform.zoom.is_some() { &wanted[..] } else { &wanted[..2] };
+    let needed = if platform.zoom_use() == ZoomUse::Controls { &wanted[..] } else { &wanted[..2] };
     if scene.is_empty() || needed.iter().any(|name| name.is_empty()) {
         return other("Falta elegir en Configuración la escena del proyector y sus fuentes.");
     }
@@ -293,8 +293,8 @@ fn by_hand(label: &str, detail: &str) -> CheckItem {
     }
 }
 
-async fn check_meeting(zoom: &dyn ZoomController) -> Result<String> {
-    if zoom.in_meeting().await? {
+async fn check_meeting(zoom: &dyn ZoomController, config: &Config) -> Result<String> {
+    if zoom.in_meeting(config).await? {
         Ok("En una reunión".into())
     } else {
         Err(PlatformError::NotInMeeting)
@@ -303,6 +303,9 @@ async fn check_meeting(zoom: &dyn ZoomController) -> Result<String> {
 
 async fn check_camera(platform: &Platform, config: &Config) -> Result<String> {
     let own = own_participant(platform, config).await?;
+    if let Some(doubt) = own.doubt {
+        return other(format!("Zoom no deja claro cómo está. {doubt}"));
+    }
     if own.video_on {
         Ok("Encendida".into())
     } else {
@@ -310,10 +313,40 @@ async fn check_camera(platform: &Platform, config: &Config) -> Result<String> {
     }
 }
 
+/// On the monitor of the AV equipment, and the app understands what it says.
+async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
+    let place = check_window(
+        platform,
+        &config.windows.pattern(WindowRole::ZoomParticipants),
+        |all| config.displays.find_operator(all),
+        "el monitor del equipo AV",
+        "No está abierto. En Zoom, abre «Participantes» y sepáralo con «Separar».",
+    )
+    .await?;
+    let Some(zoom) = &platform.zoom else { return Ok(place) };
+    let people = zoom.participants(config).await?;
+    if people.is_empty() {
+        return other(format!(
+            "{place}, pero la app no reconoce a ningún participante. Revisa en Configuración el texto «{}».",
+            config.zoom.more_options.trim()
+        ));
+    }
+    let doubts = people.iter().filter(|person| person.doubt.is_some()).count();
+    let read = match people.len() {
+        1 => "1 participante".to_string(),
+        count => format!("{count} participantes"),
+    };
+    match doubts {
+        0 => Ok(format!("{place}. Lee {read}")),
+        1 => Ok(format!("{place}. Lee {read}, 1 con dudas (míralo en «Probar Zoom»)")),
+        _ => Ok(format!("{place}. Lee {read}, {doubts} con dudas (míralos en «Probar Zoom»)")),
+    }
+}
+
 pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem> {
     let (windows, displays) = (&config.windows, &config.displays);
     let sources = platform.sources;
-    let missing = config.missing(platform.zoom.is_none());
+    let missing = config.missing(platform.zoom_use());
     let settings = if missing.is_empty() {
         Ok("Completa".into())
     } else {
@@ -337,17 +370,11 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
         timeout(LIMIT, check_projector(platform, config)).await.unwrap_or_else(|_| (other("No hubo respuesta."), None));
     items.push(CheckItem { fix, ..item("Proyector de OBS", sources.windows, projector) });
     if let Some(zoom) = &platform.zoom {
-        let participants = check_window(
-            platform,
-            &windows.zoom_participants,
-            |all| displays.find_operator(all),
-            "el monitor del equipo AV",
-            "No está abierta.",
-        );
+        let reading = platform.zoom_reading();
         items.extend([
-            item("Reunión de Zoom", sources.zoom, within(LIMIT, check_meeting(zoom.as_ref())).await),
-            item("Nuestra cámara en Zoom", sources.zoom, within(LIMIT, check_camera(platform, config)).await),
-            item("Panel de participantes", sources.windows, within(LIMIT, participants).await),
+            item("Reunión de Zoom", reading, within(LIMIT, check_meeting(zoom.as_ref(), config)).await),
+            item("Panel de participantes", reading, within(LIMIT, check_panel(platform, config)).await),
+            item("Nuestra cámara en Zoom", reading, within(LIMIT, check_camera(platform, config)).await),
         ]);
     } else {
         items.extend([

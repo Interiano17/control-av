@@ -11,7 +11,7 @@ use crate::platform::mock::{
     simulated_display_id, SIMULATED_ASSIGNMENT_SOURCE, SIMULATED_JW_SOURCE, SIMULATED_MEETING_CLASS, SIMULATED_OBS,
     SIMULATED_PROJECTOR_SCENE, SIMULATED_SPEAKER_SOURCE, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM,
 };
-use crate::platform::{Display, PlatformError, Source, Sources};
+use crate::platform::{Display, PlatformError, Source, Sources, ZoomUse};
 use crate::storage::{self, Loaded};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -60,6 +60,10 @@ impl DisplayConfig {
 
     pub fn find_operator(&self, displays: &[Display]) -> Result<Display, PlatformError> {
         find(displays, &self.monitors.operator, self.operator, "el monitor del equipo AV")
+    }
+
+    pub fn find_timer(&self, displays: &[Display]) -> Result<Display, PlatformError> {
+        find(displays, &self.monitors.timer, self.timer, "la pantalla del timer")
     }
 
     /// The numbers are only shown to people, so they follow the monitors that were chosen.
@@ -287,14 +291,22 @@ pub enum ZoomWindow {
     Second,
 }
 
+/// What the app reads and chooses in Zoom. The texts depend on the language and the version of Zoom.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoomConfig {
-    /// Name of this laptop in the meeting (the OBS virtual camera).
-    pub own_name: String,
     /// Window shown on the TVs during an assignment.
     pub assignment_window: ZoomWindow,
-    pub more_menu: String,
+    /// Start of the menu button of each participant, followed by the name: "Más opciones para Ana".
+    pub more_options: String,
+    /// Word that marks this laptop in the participants panel, as in "(Anfitrión, yo)".
+    pub me_marker: String,
+    /// What the row of a participant says when the camera is on.
+    pub video_on: String,
+    /// What the row of a participant says when the camera is off.
+    pub video_off: String,
+    /// Button of the row that only appears while the camera is on.
+    pub stop_video: String,
     pub spotlight: String,
     pub add_spotlight: String,
     pub remove_spotlight: String,
@@ -303,13 +315,29 @@ pub struct ZoomConfig {
 impl Default for ZoomConfig {
     fn default() -> Self {
         Self {
-            own_name: String::new(),
             assignment_window: ZoomWindow::Main,
-            more_menu: "Más".into(),
+            more_options: "Más opciones para".into(),
+            me_marker: "yo".into(),
+            video_on: "Vídeo activado".into(),
+            video_off: "Vídeo desactivado".into(),
+            stop_video: "Detener vídeo".into(),
             spotlight: "Destacar para todos".into(),
             add_spotlight: "Añadir destacado".into(),
             remove_spotlight: "Quitar destacado".into(),
         }
+    }
+}
+
+impl ZoomConfig {
+    /// Texts needed to read the participants panel, with how Settings names them.
+    pub fn reading_texts(&self) -> [(&str, &'static str); 5] {
+        [
+            (self.more_options.trim(), "texto de Zoom: menú de cada participante"),
+            (self.me_marker.trim(), "texto de Zoom: marca de esta laptop"),
+            (self.video_on.trim(), "texto de Zoom: cámara encendida"),
+            (self.video_off.trim(), "texto de Zoom: cámara apagada"),
+            (self.stop_video.trim(), "texto de Zoom: botón para detener el vídeo"),
+        ]
     }
 }
 
@@ -393,7 +421,6 @@ impl Config {
                 },
             },
             timer: TimerConfig { program: "Timer (simulado)".into(), absent: false },
-            zoom: ZoomConfig { own_name: "Audio y Video".into(), ..Default::default() },
             ..Default::default()
         }
     }
@@ -452,12 +479,12 @@ impl Config {
         Ok(())
     }
 
-    /// Settings still empty, in words the volunteer can read. With Zoom by hand, the ones that
-    /// only serve to control it are not needed. The main window is: without it nobody knows which one
-    /// is the second.
-    pub fn missing(&self, zoom_by_hand: bool) -> Vec<&'static str> {
+    /// Settings still empty, in words the volunteer can read. Only the ones for what the app does in
+    /// Zoom are needed. The main window always is: without it nobody knows which one is the second.
+    pub fn missing(&self, zoom: ZoomUse) -> Vec<&'static str> {
         let windows = &self.windows;
-        let for_zoom = |empty: bool| empty && !zoom_by_hand;
+        let for_zoom = |empty: bool| empty && zoom != ZoomUse::ByHand;
+        let for_assignments = |empty: bool| empty && zoom == ZoomUse::Controls;
         let for_timer = |empty: bool| empty && !self.timer.absent;
         let monitors = &self.displays.monitors;
         [
@@ -470,7 +497,7 @@ impl Config {
             (self.obs.sources.get(TvSource::JwLibrary).is_empty(), TvSource::JwLibrary.label()),
             (self.obs.sources.get(TvSource::Speaker).is_empty(), TvSource::Speaker.label()),
             // Assignments need the app to control Zoom.
-            (for_zoom(self.obs.sources.get(TvSource::Assignment).is_empty()), TvSource::Assignment.label()),
+            (for_assignments(self.obs.sources.get(TvSource::Assignment).is_empty()), TvSource::Assignment.label()),
             (!windows.knows_the_projector(), "cómo reconocer el proyector de OBS (programa y título)"),
             (windows.zoom_main.is_empty(), WindowRole::ZoomMain.label()),
             (windows.zoom_second.is_empty(), WindowRole::ZoomSecond.label()),
@@ -478,9 +505,9 @@ impl Config {
             (windows.zoom_second_title.trim().is_empty(), "título para la segunda ventana de Zoom"),
             (for_zoom(windows.zoom_participants.is_empty()), WindowRole::ZoomParticipants.label()),
             (windows.jw_media.is_empty(), WindowRole::JwMedia.label()),
-            (for_zoom(self.zoom.own_name.trim().is_empty()), "nombre de esta laptop en Zoom"),
         ]
         .into_iter()
+        .chain(self.zoom.reading_texts().map(|(text, label)| (for_zoom(text.is_empty()), label)))
         .filter_map(|(empty, label)| empty.then_some(label))
         .collect()
     }
@@ -701,14 +728,19 @@ mod tests {
 
     #[test]
     fn real_defaults_list_what_is_still_unknown() {
-        assert_eq!(Config::default().missing(false).len(), 14);
-        assert_eq!(Config::default().missing(true).len(), 11);
+        assert_eq!(Config::default().missing(ZoomUse::Controls).len(), 13);
+        assert_eq!(Config::default().missing(ZoomUse::Reads).len(), 12);
+        assert_eq!(Config::default().missing(ZoomUse::ByHand).len(), 11);
         let absent = Config { timer: TimerConfig { absent: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(absent.missing(true).len(), 9);
+        assert_eq!(absent.missing(ZoomUse::ByHand).len(), 9);
         let mut unknown = Config::simulated();
         unknown.windows.obs_projector.title.clear();
-        assert_eq!(unknown.missing(false), ["cómo reconocer el proyector de OBS (programa y título)"]);
-        assert!(Config::simulated().missing(false).is_empty());
+        assert_eq!(unknown.missing(ZoomUse::Controls), ["cómo reconocer el proyector de OBS (programa y título)"]);
+        assert!(Config::simulated().missing(ZoomUse::Controls).is_empty());
+        let mut texts = Config::simulated();
+        texts.zoom.video_on.clear();
+        assert_eq!(texts.missing(ZoomUse::Reads), ["texto de Zoom: cámara encendida"]);
+        assert!(texts.missing(ZoomUse::ByHand).is_empty());
     }
 
     #[test]

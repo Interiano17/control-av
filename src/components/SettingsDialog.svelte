@@ -20,7 +20,11 @@
   let saving = $state(false);
 
   const zoomTexts = [
-    ["moreMenu", "Menú de cada participante"],
+    ["moreOptions", "Menú de cada participante (va antes del nombre)"],
+    ["meMarker", "Marca de esta laptop"],
+    ["videoOn", "Cámara encendida"],
+    ["videoOff", "Cámara apagada"],
+    ["stopVideo", "Botón para detener el vídeo"],
     ["spotlight", "Destacar"],
     ["addSpotlight", "Añadir destacado"],
     ["removeSpotlight", "Quitar destacado"],
@@ -175,7 +179,6 @@
       <fieldset>
         <legend>Zoom</legend>
         <div class="grid">
-          <label>Nombre de esta laptop en Zoom<input bind:value={config.zoom.ownName} /></label>
           <label>
             Ventana para las asignaciones
             <select bind:value={config.zoom.assignmentWindow}>

@@ -7,6 +7,7 @@ use tauri::{AppHandle, State};
 use crate::checks::CheckItem;
 use crate::config::{Config, WindowRole};
 use crate::machine::runner::window_test::WindowTest;
+use crate::machine::runner::zoom_test::ZoomReading;
 use crate::machine::runner::{CloseAnswer, Engine, Snapshot};
 use crate::machine::state::Action;
 use crate::platform::mock::{MockSystem, SimulatorChange, SimulatorState};
@@ -104,6 +105,12 @@ pub async fn list_windows(engine: EngineState<'_>) -> Result<Vec<WindowInfo>, St
 #[tauri::command]
 pub async fn test_window(engine: EngineState<'_>, role: WindowRole, test: WindowTest) -> Result<(), String> {
     engine.test_window(role, test).await
+}
+
+/// "Probar Zoom", only in the trial app.
+#[tauri::command]
+pub async fn read_zoom(engine: EngineState<'_>) -> Result<ZoomReading, String> {
+    engine.read_zoom().await
 }
 
 #[tauri::command]

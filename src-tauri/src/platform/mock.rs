@@ -99,6 +99,7 @@ const TV: u32 = 4;
 const JW_WINDOW: u64 = 1;
 const SECOND_WINDOW: u64 = 2;
 const MAIN_WINDOW: u64 = 3;
+const PANEL_WINDOW: u64 = 4;
 const PROJECTOR_WINDOW: u64 = 6;
 pub const SIMULATED_ZOOM: &str = "Zoom (simulado)";
 pub const SIMULATED_OBS: &str = "OBS (simulado)";
@@ -245,7 +246,9 @@ impl MockSystem {
         let person = |id: &str, name: &str, video_on: bool| Participant {
             id: id.into(),
             name: name.into(),
+            me: id == "own",
             video_on,
+            doubt: None,
             spotlighted: false,
         };
         let on = |index: u32, x: i32| Area { x: display(index).x + x, y: 80, width: 900, height: 700 };
@@ -277,7 +280,7 @@ impl MockSystem {
                         jw_window(),
                         second_window(),
                         meeting(floating(MAIN_WINDOW, "Zoom principal (simulado)", SIMULATED_ZOOM, on(1, 40))),
-                        floating(4, "Participantes (simulado)", SIMULATED_ZOOM, on(2, 900)),
+                        floating(PANEL_WINDOW, "Participantes (simulado)", SIMULATED_ZOOM, on(2, 900)),
                         full_screen(5, "Timer (simulado)", "Timer (simulado)", 3),
                     ],
                     owned: vec![(MAIN_WINDOW, SIMULATED_TOOLBAR_CLASS.into())],
@@ -415,6 +418,20 @@ impl MockSystem {
     #[cfg(test)]
     pub fn open_window(&self, window: OpenWindow) {
         self.world().desk.windows.insert(0, window);
+    }
+
+    /// Puts the participants panel somewhere else, or minimizes it.
+    #[cfg(test)]
+    pub fn move_panel(&self, area: Area, minimized: bool) {
+        let mut world = self.world();
+        if let Some(panel) = world.desk.windows.iter_mut().find(|window| window.id == PANEL_WINDOW) {
+            (panel.frame, panel.bounds, panel.normal, panel.minimized) = (area, area, area, minimized);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_participants(&self, participants: Vec<Participant>) {
+        self.world().participants = participants;
     }
 
     #[cfg(test)]
@@ -720,11 +737,14 @@ impl Updater for MockSystem {
 
 #[async_trait]
 impl ZoomController for MockSystem {
-    async fn in_meeting(&self) -> Result<bool> {
+    async fn in_meeting(&self, _config: &Config) -> Result<bool> {
         Ok(self.world().in_meeting)
     }
 
-    async fn participants(&self) -> Result<Vec<Participant>> {
+    /// The same rule as the real one about where the panel may be.
+    async fn participants(&self, config: &Config) -> Result<Vec<Participant>> {
+        self.world().meeting()?;
+        super::zoom_panel::locate(self, self, config, false).await?;
         let world = self.world();
         world.meeting()?;
         Ok(world.participants.clone())

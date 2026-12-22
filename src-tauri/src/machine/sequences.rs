@@ -8,7 +8,7 @@ use tokio::time::{sleep, timeout, Instant};
 
 use super::state::Action;
 use crate::config::{Config, TimingConfig, TvSource, WindowRole};
-use crate::names::{same_name, Candidate};
+use crate::names::Candidate;
 use crate::platform::timer_guard::TimerGuard;
 use crate::platform::{Display, Participant, Platform, PlatformError, Result, WindowRef, ZoomController};
 
@@ -134,7 +134,10 @@ impl Step {
             Step::WebcamScene => {
                 context.set_scene(&context.config.obs.webcam_scene, "escena de la cámara en OBS").await
             }
-            Step::SpotlightOwn => context.zoom()?.spotlight(&context.own().await?.id).await,
+            Step::SpotlightOwn => {
+                let own = usable(context.own().await?)?;
+                context.zoom()?.spotlight(&own.id).await
+            }
             Step::UnspotlightOwn => {
                 let own = context.own().await?;
                 context.unspotlight(|person| person.id == own.id).await
@@ -149,7 +152,7 @@ impl Step {
             }
             Step::UnspotlightAssignees => context.unspotlight(|person| context.is_assignee(person)).await,
             Step::UnspotlightAll => {
-                if !context.zoom()?.in_meeting().await? {
+                if !context.zoom()?.in_meeting(&context.config).await? {
                     return Ok(());
                 }
                 context.unspotlight(|person| context.is_assignee(person) || context.is_own(person)).await
@@ -169,20 +172,20 @@ impl Step {
             Step::UnspotlightOwn => Ok(!context.own().await?.spotlighted),
             Step::SpotlightAssignee(index) => {
                 // With two people, the first one must still be there after adding the second.
-                let people = context.zoom()?.participants().await?;
+                let people = context.zoom()?.participants(&context.config).await?;
                 Ok(context.assignees[..=index]
                     .iter()
                     .all(|wanted| people.iter().any(|person| person.id == wanted.id && person.spotlighted)))
             }
             Step::UnspotlightAssignees => {
-                let people = context.zoom()?.participants().await?;
+                let people = context.zoom()?.participants(&context.config).await?;
                 Ok(!people.iter().any(|person| person.spotlighted && context.is_assignee(person)))
             }
             Step::UnspotlightAll => {
-                if !context.zoom()?.in_meeting().await? {
+                if !context.zoom()?.in_meeting(&context.config).await? {
                     return Ok(true);
                 }
-                let people = context.zoom()?.participants().await?;
+                let people = context.zoom()?.participants(&context.config).await?;
                 Ok(!people
                     .iter()
                     .any(|person| person.spotlighted && (context.is_assignee(person) || context.is_own(person))))
@@ -416,7 +419,7 @@ impl Context {
     }
 
     fn is_own(&self, person: &Participant) -> bool {
-        same_name(&person.name, &self.config.zoom.own_name)
+        person.me
     }
 
     async fn own(&self) -> Result<Participant> {
@@ -426,7 +429,7 @@ impl Context {
     /// Removes the spotlights that are still on. Ones already removed by hand are fine.
     async fn unspotlight(&self, belongs: impl Fn(&Participant) -> bool) -> Result<()> {
         let zoom = self.zoom()?;
-        for person in zoom.participants().await? {
+        for person in zoom.participants(&self.config).await? {
             if person.spotlighted && belongs(&person) {
                 zoom.remove_spotlight(&person.id).await?;
             }
@@ -439,17 +442,25 @@ fn zoom_of(platform: &Platform) -> Result<&Arc<dyn ZoomController>> {
     platform.zoom.as_ref().ok_or_else(|| other(BY_HAND))
 }
 
-/// This laptop in the participants list.
+/// This laptop in the participants list: the row that Zoom marks "yo".
 pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Participant> {
-    let name = config.zoom.own_name.trim();
-    if name.is_empty() {
-        return Err(not_configured("nombre de esta laptop en Zoom"));
-    }
-    let mut found = zoom_of(platform)?.participants().await?.into_iter().filter(|person| same_name(&person.name, name));
+    let people = zoom_of(platform)?.participants(config).await?;
+    let mut found = people.into_iter().filter(|person| person.me);
     match (found.next(), found.next()) {
         (Some(own), None) => Ok(own),
-        (Some(_), Some(_)) => Err(other(format!("Hay más de un participante llamado \"{name}\" en Zoom."))),
-        (None, _) => Err(PlatformError::ParticipantNotFound(format!("\"{name}\""))),
+        (Some(_), Some(_)) => Err(other("Zoom marca más de un participante como esta laptop.")),
+        (None, _) => Err(other(format!(
+            "No se encontró a esta laptop en el panel de participantes de Zoom (la fila marcada «{}»).",
+            config.zoom.me_marker.trim()
+        ))),
+    }
+}
+
+/// Someone the app may act on: Zoom left no doubt about who it is or about the camera.
+pub fn usable(person: Participant) -> Result<Participant> {
+    match &person.doubt {
+        Some(doubt) => Err(other(format!("La app no puede usar a {} en Zoom. {doubt}", person.name))),
+        None => Ok(person),
     }
 }
 
