@@ -3,8 +3,8 @@
 //!
 //! Every action goes through the menu of the person in the participants panel, one menu at a time:
 //! the panel is found and read again, the menu button is pressed (Invoke), the menu is waited for
-//! (a window of `menu_class` owned by the panel), read, and either an option is chosen or it is
-//! closed the way the settings say. Each step checks the one before.
+//! (a window of `menu_class` owned by the panel), read, and either an option is chosen (with MSAA:
+//! Zoom refuses Invoke there) or it is closed the way the settings say. Each step checks the one before.
 //!
 //! UI Automation needs COM, and a call can block while Zoom does not answer. So it runs on a thread
 //! of its own that keeps COM ready, and each reading has a time limit. A thread that did not answer
@@ -13,6 +13,7 @@
 //! An action on a menu goes on by itself when nobody waits for it anymore, for example when the time
 //! of its step is up, but only to close the menu: it never chooses an option after that.
 
+mod msaa;
 mod press;
 mod tree;
 

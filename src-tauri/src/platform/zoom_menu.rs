@@ -50,6 +50,28 @@ fn offers(options: &[(&str, bool)], text: &str) -> bool {
     options.iter().any(|(option, _)| is(option, text))
 }
 
+/// Zoom refuses Invoke on its menu options, so the option is chosen with the default action of
+/// MSAA, the older accessibility interface. MSAA has its own list of the options: it must be the
+/// same as the one UI Automation read, in the same order, or the app could choose another option
+/// than the one it checked. Then nothing is chosen.
+pub fn same_options(read: &[(&str, bool)], msaa: &[(&str, bool)]) -> Result<()> {
+    let same = read.len() == msaa.len()
+        && read.iter().zip(msaa).all(|((name, enabled), (other_name, other_enabled))| {
+            name.trim() == other_name.trim() && enabled == other_enabled
+        });
+    if same {
+        return Ok(());
+    }
+    let list = |options: &[(&str, bool)]| {
+        options.iter().map(|(name, _)| format!("«{}»", name.trim())).collect::<Vec<_>>().join(", ")
+    };
+    Err(other(format!(
+        "Las dos formas de leer el menú de Zoom no coinciden, y la app no eligió nada. UI Automation ve {} y MSAA ve {}.",
+        list(read),
+        list(msaa)
+    )))
+}
+
 /// Which option has exactly this text: the only one, and enabled. The real menu is checked again
 /// with this right before choosing.
 ///

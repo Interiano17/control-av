@@ -1,6 +1,6 @@
 //! What is done on the live elements of Zoom: the menu button of a person and an option of its menu.
 //! Which option is decided in `platform::zoom_menu`; here it is found again with the same rules,
-//! right before pressing it.
+//! right before choosing it with MSAA.
 
 use uiautomation::core::UIElement;
 use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern};
@@ -8,6 +8,7 @@ use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
 use uiautomation::variants::Variant;
 use uiautomation::UIAutomation;
 
+use super::msaa;
 use crate::platform::zoom_menu;
 use crate::platform::zoom_panel::menu_owner;
 use crate::platform::{PlatformError, Result};
@@ -78,18 +79,15 @@ pub fn press_button(automation: &UIAutomation, panel: u64, prefix: &str, name: &
     }
 }
 
-/// The option with exactly this text in the menu window, checked again with `zoom_menu::pick`.
+/// The option with exactly this text in the menu window, checked again with `zoom_menu::pick`, and
+/// chosen with MSAA: Zoom refuses Invoke on its options (see `msaa`).
 pub fn press_option(automation: &UIAutomation, menu: u64, text: &str) -> Result<()> {
     let root = window(automation, menu, "menú de Zoom")?;
-    let items = all_of(automation, &root, ControlType::MenuItem)?;
     let mut read = Vec::new();
-    for item in &items {
+    for item in all_of(automation, &root, ControlType::MenuItem)? {
         read.push((item.get_name().map_err(failed)?, item.is_enabled().map_err(failed)?));
     }
     let options: Vec<(&str, bool)> = read.iter().map(|(name, enabled)| (name.as_str(), *enabled)).collect();
     let index = zoom_menu::pick(&options, text)?;
-    let pattern = items[index].get_pattern::<UIInvokePattern>().map_err(|_| {
-        other(format!("La opción «{}» del menú de Zoom no acepta que la app la elija (Invoke).", text.trim()))
-    })?;
-    pattern.invoke().map_err(failed)
+    msaa::choose(menu, &options, index)
 }

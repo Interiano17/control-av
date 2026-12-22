@@ -156,6 +156,33 @@ fn an_option_is_chosen_only_if_enabled_and_alone() {
 }
 
 #[test]
+fn nothing_is_chosen_if_msaa_sees_another_menu() {
+    let menu = nobody();
+    let read = options(&menu);
+    assert!(same_options(&read, &read).is_ok());
+
+    // Zoom adds spaces around some names: they are not a difference.
+    let spaced: Vec<String> = read.iter().map(|(name, _)| format!(" {name} ")).collect();
+    let spaced: Vec<(&str, bool)> = spaced.iter().zip(&read).map(|(name, (_, on))| (name.as_str(), *on)).collect();
+    assert!(same_options(&read, &spaced).is_ok());
+
+    // One option fewer: the index of «Destacar para todos» could be «Quitar» in the other list.
+    let fewer = &read[1..];
+    let error = same_options(&read, fewer).unwrap_err().to_string();
+    assert!(error.contains("no eligió nada"), "{error}");
+
+    let mut swapped = read.clone();
+    swapped.swap(2, 9);
+    assert!(same_options(&read, &swapped).is_err(), "same options, another order");
+
+    let mut disabled = read.clone();
+    disabled[2].1 = false;
+    assert!(same_options(&read, &disabled).is_err(), "enabled in one, not in the other");
+
+    assert!(same_options(&read, &[]).is_err(), "MSAA sees nothing");
+}
+
+#[test]
 fn separators_and_case_are_not_options() {
     let menu = nobody();
     let options = options(&menu);
