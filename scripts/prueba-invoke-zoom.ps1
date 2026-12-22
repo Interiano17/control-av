@@ -8,11 +8,19 @@
     Responde lo que falta saber antes de que la app destaque en Zoom (Fase 4, parte 4):
       1. Si "Invoke" en el botón "Más opciones para <nombre>" del panel de participantes abre su menú,
          sin mover el ratón ni quitarle el foco a la ventana que lo tiene.
-      2. Si "Invoke" en "Destacar para todos" (o "Reemplazar destacado") destaca a la persona.
-      3. Si al abrir otra vez el menú aparece "Quitar destacado", que es cómo la app comprobará el resultado.
-      4. Cómo cerrar el menú sin elegir nada: con otro "Invoke" en el botón, contrayéndolo, o pidiéndole a
+      2. Cómo se puede elegir "Destacar para todos" (o "Reemplazar destacado"). En la primera prueba, "Invoke"
+         justo al abrirse el menú dio "No se puede realizar la operación". Se prueban, en orden, hasta que
+         una funcione:
+           a. "Invoke", después de esperar un momento (-Espera, 500 ms).
+           b. Darle el foco a la opción y luego "Invoke".
+           c. La "acción por defecto" de MSAA, la interfaz de accesibilidad anterior a UI Automation.
+           d. Solo si lo aceptas al empezar: un clic del ratón en la opción. Antes se comprueba que en ese
+              punto esté esa opción, dentro del menú y en la pantalla del panel. El ratón vuelve a su lugar.
+         Cada forma se comprueba abriendo otra vez el menú: "Quitar destacado" debe aparecer o desaparecer.
+         Así lo comprobará la app.
+      3. Cómo cerrar el menú sin elegir nada: con otro "Invoke" en el botón, contrayéndolo, o pidiéndole a
          la ventana del menú que se cierre.
-      5. Al final, si quieres, quita el destacado para dejar la reunión como estaba.
+      4. Al final, si quieres, quita el destacado con la forma que funcionó, para dejar la reunión como estaba.
 
     Antes de cada cosa que cambia algo en Zoom, el script pregunta. Con un menú abierto nunca pregunta
     nada: el menú se queda con el foco, y hacer clic en esta ventana para responder lo cerraría. Solo elige opciones del menú con uno
@@ -31,6 +39,9 @@
 .PARAMETER Participante
     Nombre exacto de la persona, como lo muestra Zoom. Si se deja vacío, el script muestra la lista y
     pregunta.
+
+.PARAMETER Espera
+    Milisegundos que se espera con el menú abierto antes de elegir una opción.
 
 .PARAMETER Salida
     Carpeta del registro.
@@ -51,6 +62,7 @@ param(
     [string]$Reemplazar = 'Reemplazar destacado',
     [string]$QuitarDestacado = 'Quitar destacado',
     [ValidateRange(1, 30)][int]$Segundos = 5,
+    [ValidateRange(0, 5000)][int]$Espera = 500,
     [string]$Salida = ''
 )
 
@@ -70,6 +82,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
+using Accessibility;
 
 namespace ControlAvInvoke
 {
@@ -104,6 +117,7 @@ namespace ControlAvInvoke
     {
         public bool Answered;
         public string Error = "";
+        public string Note = "";
         public long Milliseconds;
     }
 
@@ -114,6 +128,27 @@ namespace ControlAvInvoke
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT { public int X; public int Y; }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int Dx;
+            public int Dy;
+            public uint MouseData;
+            public uint Flags;
+            public uint Time;
+            public IntPtr Extra;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint Type;
+            public MOUSEINPUT Mouse;
+        }
+
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
@@ -123,10 +158,25 @@ namespace ControlAvInvoke
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT point, uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
+        [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
 
         private const uint GW_OWNER = 4;
+        private const uint GA_ROOT = 2;
+        private const uint MONITOR_DEFAULTTONULL = 0;
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+        private const uint INPUT_MOUSE = 0;
+        private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+        private const uint MOUSEEVENTF_LEFTUP = 0x0004;
         private const uint WM_CLOSE = 0x0010;
         private const uint SMTO_ABORTIFHUNG = 0x0002;
 
@@ -166,6 +216,74 @@ namespace ControlAvInvoke
 
         public static IntPtr Foreground() { return GetForegroundWindow(); }
 
+        // UI Automation gives positions in real pixels: without this, with the screen scaled, the
+        // mouse would go somewhere else.
+        public static string BeDpiAware()
+        {
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) { return "por monitor"; }
+            }
+            catch (EntryPointNotFoundException) { }
+            return SetProcessDPIAware() ? "de sistema" : "ya estaba fijada";
+        }
+
+        // A click may only land on the menu, on the screen of the panel, with nothing covering it.
+        public static void CheckClickPoint(IntPtr menu, IntPtr panel, int x, int y)
+        {
+            RECT area;
+            if (!GetWindowRect(menu, out area)) { throw new InvalidOperationException("no se pudo leer dónde está el menú"); }
+            if (x < area.Left || x >= area.Right || y < area.Top || y >= area.Bottom)
+            {
+                throw new InvalidOperationException("el punto " + x + "," + y + " queda fuera del menú");
+            }
+            POINT point = new POINT();
+            point.X = x;
+            point.Y = y;
+            IntPtr screen = MonitorFromPoint(point, MONITOR_DEFAULTTONULL);
+            if (screen == IntPtr.Zero || screen != MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST))
+            {
+                throw new InvalidOperationException("el punto " + x + "," + y + " no está en la pantalla del panel");
+            }
+            IntPtr under = WindowFromPoint(point);
+            if (under == IntPtr.Zero || GetAncestor(under, GA_ROOT) != menu)
+            {
+                throw new InvalidOperationException("en el punto " + x + "," + y + " hay otra ventana encima del menú");
+            }
+        }
+
+        // Moves the mouse to the point, clicks, and puts the mouse back where it was.
+        public static void ClickAt(int x, int y)
+        {
+            POINT before;
+            bool known = GetCursorPos(out before);
+            if (!SetCursorPos(x, y)) { throw new InvalidOperationException("Windows no dejó mover el ratón"); }
+            try
+            {
+                Thread.Sleep(60);
+                POINT now;
+                GetCursorPos(out now);
+                if (now.X != x || now.Y != y)
+                {
+                    throw new InvalidOperationException("el ratón quedó en " + now.X + "," + now.Y + " y no en " + x + "," + y + "; no se hizo clic");
+                }
+                INPUT[] inputs = new INPUT[2];
+                inputs[0].Type = INPUT_MOUSE;
+                inputs[0].Mouse.Flags = MOUSEEVENTF_LEFTDOWN;
+                inputs[1].Type = INPUT_MOUSE;
+                inputs[1].Mouse.Flags = MOUSEEVENTF_LEFTUP;
+                if (SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) != 2)
+                {
+                    throw new InvalidOperationException("Windows no aceptó el clic (error " + Marshal.GetLastWin32Error() + ")");
+                }
+                Thread.Sleep(60);
+            }
+            finally
+            {
+                if (known) { SetCursorPos(before.X, before.Y); }
+            }
+        }
+
         // As closing it from its title bar, with a time limit so a frozen Zoom cannot block the script.
         public static bool Close(IntPtr hwnd)
         {
@@ -184,7 +302,11 @@ namespace ControlAvInvoke
 
         private static Outcome Run(Work work, int seconds)
         {
-            Outcome outcome = new Outcome();
+            return Run(work, seconds, new Outcome());
+        }
+
+        private static Outcome Run(Work work, int seconds, Outcome outcome)
+        {
             Stopwatch clock = Stopwatch.StartNew();
             Thread thread = new Thread(delegate()
             {
@@ -293,18 +415,182 @@ namespace ControlAvInvoke
                 ((ExpandCollapsePattern)element.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
             }, seconds);
         }
+
+        // The one option of the menu with exactly this text, and enabled.
+        private static AutomationElement Option(AutomationElement menu, string text)
+        {
+            AutomationElement found = null;
+            int count = 0;
+            foreach (AutomationElement element in All(menu, ControlType.MenuItem))
+            {
+                if (string.Equals(element.Current.Name.Trim(), text, StringComparison.Ordinal)) { found = element; count++; }
+            }
+            if (count != 1) { throw new InvalidOperationException("hay " + count + " opciones «" + text + "» en el menú"); }
+            if (!found.Current.IsEnabled) { throw new InvalidOperationException("«" + text + "» no está habilitada"); }
+            return found;
+        }
+
+        // Way 1: Invoke on the option, read again just before.
+        public static Outcome InvokeOption(IntPtr menu, string text, int seconds)
+        {
+            return Run(delegate()
+            {
+                AutomationElement option = Option(AutomationElement.FromHandle(menu), text);
+                ((InvokePattern)option.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            }, seconds);
+        }
+
+        // Way 2: the option gets the focus, and then Invoke.
+        public static Outcome FocusAndInvoke(IntPtr menu, string text, int seconds)
+        {
+            return Run(delegate()
+            {
+                AutomationElement option = Option(AutomationElement.FromHandle(menu), text);
+                option.SetFocus();
+                Thread.Sleep(150);
+                ((InvokePattern)option.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            }, seconds);
+        }
+
+        private class Accessible
+        {
+            public IAccessible Parent;
+            public object Child;
+            public int State;
+        }
+
+        [DllImport("oleacc.dll")]
+        private static extern int AccessibleObjectFromWindow(IntPtr hwnd, int objectId, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object accessible);
+
+        [DllImport("oleacc.dll")]
+        private static extern int AccessibleChildren(IAccessible container, int start, int count, [In, Out] object[] children, out int obtained);
+
+        private const int OBJID_CLIENT = -4;
+        private const int ROLE_SYSTEM_MENUITEM = 12;
+        private const int STATE_SYSTEM_UNAVAILABLE = 0x1;
+
+        // Every menu item that MSAA shows, and the ones with exactly this text.
+        private static void Walk(IAccessible container, string text, int depth, List<Accessible> found, List<string> seen)
+        {
+            if (depth > 12) { return; }
+            int count = 0;
+            try { count = container.accChildCount; } catch (Exception) { return; }
+            if (count <= 0) { return; }
+            object[] children = new object[count];
+            int obtained;
+            if (AccessibleChildren(container, 0, count, children, out obtained) < 0) { return; }
+            for (int i = 0; i < obtained; i++)
+            {
+                IAccessible inner = children[i] as IAccessible;
+                IAccessible owner = inner != null ? inner : container;
+                object id = inner != null ? (object)0 : children[i];
+                string name = null;
+                int role = 0;
+                int state = 0;
+                try { name = owner.get_accName(id); } catch (Exception) { }
+                try { role = Convert.ToInt32(owner.get_accRole(id)); } catch (Exception) { }
+                try { state = Convert.ToInt32(owner.get_accState(id)); } catch (Exception) { }
+                if (role == ROLE_SYSTEM_MENUITEM)
+                {
+                    seen.Add(name == null ? "(sin nombre)" : name.Trim());
+                    if (name != null && string.Equals(name.Trim(), text, StringComparison.Ordinal))
+                    {
+                        Accessible match = new Accessible();
+                        match.Parent = owner;
+                        match.Child = id;
+                        match.State = state;
+                        found.Add(match);
+                    }
+                }
+                if (inner != null) { Walk(inner, text, depth + 1, found, seen); }
+            }
+        }
+
+        // Way 3: the "default action" of the older accessibility interface (MSAA).
+        public static Outcome DefaultAction(IntPtr menu, string text, int seconds)
+        {
+            Outcome outcome = new Outcome();
+            return Run(delegate()
+            {
+                Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+                object root;
+                int result = AccessibleObjectFromWindow(menu, OBJID_CLIENT, ref iid, out root);
+                IAccessible menuObject = root as IAccessible;
+                if (result != 0 || menuObject == null)
+                {
+                    throw new InvalidOperationException("el menú no ofrece MSAA (0x" + result.ToString("X") + ")");
+                }
+                List<Accessible> found = new List<Accessible>();
+                List<string> seen = new List<string>();
+                Walk(menuObject, text, 0, found, seen);
+                outcome.Note = "MSAA ve " + seen.Count + " opciones: «" + string.Join("», «", seen.ToArray()) + "»";
+                if (found.Count != 1) { throw new InvalidOperationException("MSAA ve " + found.Count + " opciones «" + text + "»"); }
+                if ((found[0].State & STATE_SYSTEM_UNAVAILABLE) != 0) { throw new InvalidOperationException("MSAA dice que «" + text + "» no está habilitada"); }
+                string action = "";
+                try { action = found[0].Parent.get_accDefaultAction(found[0].Child); } catch (Exception) { }
+                outcome.Note += "; acción por defecto: «" + action + "»";
+                found[0].Parent.accDoDefaultAction(found[0].Child);
+            }, seconds, outcome);
+        }
+
+        // The menu item at a point of the screen, or null.
+        private static AutomationElement MenuItemAt(int x, int y)
+        {
+            AutomationElement element = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+            TreeWalker walker = TreeWalker.ControlViewWalker;
+            for (int depth = 0; element != null && depth < 6; depth++)
+            {
+                if (element.Current.ControlType == ControlType.MenuItem) { return element; }
+                element = walker.GetParent(element);
+            }
+            return null;
+        }
+
+        // Way 4: a real click in the middle of the option, after checking what is under that point.
+        public static Outcome Click(IntPtr menu, IntPtr panel, string text, int seconds)
+        {
+            Outcome outcome = new Outcome();
+            return Run(delegate()
+            {
+                AutomationElement option = Option(AutomationElement.FromHandle(menu), text);
+                System.Windows.Rect area = option.Current.BoundingRectangle;
+                if (area.IsEmpty || area.Width < 4 || area.Height < 4)
+                {
+                    throw new InvalidOperationException("«" + text + "» no dice dónde está en la pantalla");
+                }
+                int x = (int)(area.Left + area.Width / 2);
+                int y = (int)(area.Top + area.Height / 2);
+                outcome.Note = "clic en " + x + "," + y;
+                Native.CheckClickPoint(menu, panel, x, y);
+                AutomationElement under = MenuItemAt(x, y);
+                string name = under == null ? "" : under.Current.Name.Trim();
+                if (!string.Equals(name, text, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("en " + x + "," + y + " está «" + name + "» y no «" + text + "»; no se hizo clic");
+                }
+                Native.ClickAt(x, y);
+            }, seconds, outcome);
+        }
     }
 }
 '@
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+$accessibility = [System.Reflection.Assembly]::LoadWithPartialName('Accessibility')
+if (-not $accessibility) {
+    Write-Host 'No se encontró la biblioteca "Accessibility" de .NET, que se usa para MSAA.' -ForegroundColor Red
+    exit 1
+}
 if (-not ('ControlAvInvoke.Uia' -as [type])) {
     Add-Type -TypeDefinition $source -ReferencedAssemblies @(
         [System.Windows.Automation.AutomationElement].Assembly.Location
         [System.Windows.Automation.ControlType].Assembly.Location
         [System.Windows.Rect].Assembly.Location
+        $accessibility.Location
     )
 }
+# Before reading any position: UI Automation gives real pixels, and the click must use the same.
+$dpi = [ControlAvInvoke.Native]::BeDpiAware()
 
 if (-not $Salida) { $Salida = Join-Path $PSScriptRoot 'diagnostico' }
 $Salida = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Salida)
@@ -316,6 +602,14 @@ $allowed = @($Destacar, $Reemplazar, $QuitarDestacado)
 $script:results = New-Object System.Collections.Generic.List[string]
 # How the menu opens: 'invoke', or 'expand' if only that works.
 $script:openWith = 'invoke'
+# The way of choosing an option that worked, if any.
+$script:chooseWith = $null
+$wayNames = @{
+    'invoke' = "Invoke, después de esperar $Espera ms"
+    'focus'  = 'darle el foco a la opción y luego Invoke'
+    'msaa'   = 'la acción por defecto de MSAA'
+    'click'  = 'un clic del ratón en la opción'
+}
 
 function Write-Log([string]$Text, [string]$Color = 'Gray') {
     $line = '{0:HH:mm:ss}  {1}' -f (Get-Date), $Text
@@ -384,6 +678,7 @@ function Wait-Menu([IntPtr]$Panel, [bool]$Open, [int]$Milliseconds = 3000) {
 }
 
 function Write-Outcome([string]$What, $Outcome) {
+    if ($Outcome.Note) { Write-Log "$What`: $($Outcome.Note)." }
     if ($Outcome.Answered -and -not $Outcome.Error) {
         Write-Log "$What regresó en $($Outcome.Milliseconds) ms."
     } else {
@@ -462,29 +757,84 @@ function Open-Menu([IntPtr]$Panel, [string]$Name, [string]$Why) {
     return $menu
 }
 
-# Chooses one option by its exact text, only if it is allowed, enabled and the only one.
-function Select-Option([IntPtr]$Panel, [IntPtr]$Menu, [string]$Text) {
+# What the menu says: $true if the person is spotlighted, $false if not, $null if it offers neither.
+function Get-Shown($Names) {
+    if ($Names -ccontains $QuitarDestacado) { return $true }
+    if (($Names -ccontains $Destacar) -or ($Names -ccontains $Reemplazar)) { return $false }
+    return $null
+}
+
+# Opens the menu again, as the app will do, and reads whether the person is spotlighted.
+# Leaves no menu open.
+function Read-Spotlight([IntPtr]$Panel, [string]$Name, [string]$Why) {
+    Start-Sleep -Milliseconds 800
+    $menu = Open-Menu $Panel $Name $Why
+    if ($menu -eq [IntPtr]::Zero) { return $null }
+    Start-Sleep -Milliseconds $Espera
+    $names = @(Read-Menu $menu | ForEach-Object { $_.Name.Trim() })
+    Close-Menu $Panel $menu $Name
+    return Get-Shown $names
+}
+
+# Chooses one option by its exact text in one way, and checks it by opening the menu again.
+# Uses the menu given, or opens one. Returns 'done', 'failed' or 'stop', and leaves no menu open.
+function Invoke-Way([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name, [string]$Text, [bool]$Wanted, [string]$Way) {
+    $label = $wayNames[$Way]
     if ($allowed -cnotcontains $Text) {
         Write-Log "El script no elige «$Text»." Red
-        return $false
+        if ($Menu -ne [IntPtr]::Zero) { Close-Menu $Panel $Menu $Name }
+        return 'stop'
     }
-    $items = @(Read-Menu $Menu | Where-Object { $_.Name.Trim() -ceq $Text })
-    if ($items.Count -ne 1 -or -not $items[0].Enabled -or -not $items[0].CanInvoke) {
-        Write-Log "No se elige «$Text»: hay $($items.Count) opción(es) con ese texto, o no está habilitada o no ofrece Invoke." Red
-        return $false
+    if ($Menu -eq [IntPtr]::Zero) {
+        Start-Sleep -Milliseconds 500
+        $Menu = Open-Menu $Panel $Name "elegir con $label"
+        if ($Menu -eq [IntPtr]::Zero) { return 'stop' }
     }
-    Write-Outcome "Invoke en «$Text»" ([ControlAvInvoke.Uia]::Invoke($items[0].Element, $Segundos))
+    Start-Sleep -Milliseconds $Espera
+    $names = @(Read-Menu $Menu | ForEach-Object { $_.Name.Trim() })
+    if ((Get-Shown $names) -eq $Wanted) {
+        Add-Result "Antes de probar «$label», el menú ya muestra el cambio hecho."
+        Close-Menu $Panel $Menu $Name
+        return 'done'
+    }
+    if ($names -cnotcontains $Text) {
+        Write-Log "El menú ya no ofrece «$Text»." Red
+        Close-Menu $Panel $Menu $Name
+        return 'stop'
+    }
+    Write-Log "Elegir «$Text» con $label."
+    switch ($Way) {
+        'invoke' { $outcome = [ControlAvInvoke.Uia]::InvokeOption($Menu, $Text, $Segundos) }
+        'focus'  { $outcome = [ControlAvInvoke.Uia]::FocusAndInvoke($Menu, $Text, $Segundos) }
+        'msaa'   { $outcome = [ControlAvInvoke.Uia]::DefaultAction($Menu, $Text, $Segundos) }
+        'click'  { $outcome = [ControlAvInvoke.Uia]::Click($Menu, $Panel, $Text, $Segundos) }
+    }
+    Write-Outcome "Elegir «$Text» con $label" $outcome
+    $refused = (-not $outcome.Answered) -or $outcome.Error
     $left, $elapsed = Wait-Menu $Panel $false 2000
     if ($left -eq [IntPtr]::Zero) {
         Write-Log "El menú se cerró solo en $elapsed ms." Green
     } else {
         Write-Log "El menú sigue abierto después de $elapsed ms." Yellow
+        Close-Menu $Panel $left $Name
     }
-    return $true
+    $now = Read-Spotlight $Panel $Name "comprobar «$label»"
+    if ($null -eq $now) {
+        Add-Result "Elegir «$Text» con $label`: no se pudo comprobar (el menú no se abrió o no ofrece las opciones de destacar)."
+        return 'stop'
+    }
+    if ($now -eq $Wanted) {
+        $extra = if ($refused) { ", aunque dio error ($($outcome.Error))" } else { '' }
+        Add-Result "Elegir «$Text» con $label`: funciona$extra. Comprobado abriendo otra vez el menú («$QuitarDestacado» $(if ($now) { 'aparece' } else { 'ya no aparece' }))."
+        return 'done'
+    }
+    $why = if ($refused) { "Zoom lo rechaza: $($outcome.Error)" } else { 'no dio error, pero Zoom no hizo el cambio' }
+    Add-Result "Elegir «$Text» con $label`: NO funciona ($why)."
+    return 'failed'
 }
 
 # Tries one way of closing the menu without choosing anything. Returns whether it closed.
-function Test-Closing([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name, [string]$Way) {
+function Test-Closing([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name, [string]$Way, [switch]$Quiet) {
     switch ($Way) {
         'invoke' {
             $row = Find-Row $Panel $Name
@@ -512,7 +862,9 @@ function Test-Closing([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name, [string]$Way
     Write-Outcome "Cerrar: $label" $outcome
     $left, $elapsed = Wait-Menu $Panel $false 1500
     $closed = $left -eq [IntPtr]::Zero
-    if ($closed) {
+    if ($Quiet) {
+        Write-Log "Cerrar el menú con «$label»: $(if ($closed) { "se cerró ($elapsed ms)" } else { 'no lo cierra' })."
+    } elseif ($closed) {
         Add-Result "Cerrar el menú con «$label»: funciona ($elapsed ms)."
     } else {
         Add-Result "Cerrar el menú con «$label»: no lo cierra."
@@ -520,11 +872,12 @@ function Test-Closing([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name, [string]$Way
     return $closed
 }
 
-# Leaves no menu open: tries every way, and at the end asks the volunteer.
+# Leaves no menu open: the window is asked to close first, as the app does by default, then the
+# button is pressed again, and at the end the volunteer is asked. Step 3 tests each way on its own.
 function Close-Menu([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name) {
-    foreach ($way in 'invoke', 'collapse', 'close') {
+    foreach ($way in 'close', 'invoke') {
         if (@(Find-Menu $Panel).Count -eq 0) { return }
-        $null = Test-Closing $Panel $Menu $Name $way
+        $null = Test-Closing $Panel $Menu $Name $way -Quiet
     }
     if (@(Find-Menu $Panel).Count -gt 0) {
         $null = Read-Host 'El menú sigue abierto. Ciérralo con Esc, haz clic en esta ventana y presiona Enter'
@@ -543,7 +896,7 @@ Write-Host 'trabaja: así se sabe si fue Zoom quien lo movió. Cuando pregunte a
 Write-Host 'no puedes escribir; en ese momento nunca hay un menú abierto.'
 Write-Host ''
 
-Write-Log "Inicio de la prueba. Textos: «$TextoMenu», «$Destacar», «$Reemplazar», «$QuitarDestacado»."
+Write-Log "Inicio de la prueba. Textos: «$TextoMenu», «$Destacar», «$Reemplazar», «$QuitarDestacado». Espera: $Espera ms. Escala de pantalla: $dpi."
 try {
     $panel = Find-Panel
     if ($panel -eq [IntPtr]::Zero) { return }
@@ -581,7 +934,14 @@ try {
     Write-Host "  - «$Reemplazar», si ya hay alguien destacado: a esa persona se le quita el destacado;"
     Write-Host "  - «$QuitarDestacado», si «$Participante» ya está destacado."
     Write-Host 'Si el menú no ofrece ninguna, se cierra sin elegir nada.'
-    if (-not (Confirm-Step "¿Abrir con Invoke el menú de «$Participante» y elegir la opción que toque?")) { return }
+    Write-Host ''
+    Write-Host 'Se prueban estas formas de elegir, una tras otra, hasta que una funcione. Cada una se comprueba'
+    Write-Host 'abriendo otra vez el menú:'
+    foreach ($way in 'invoke', 'focus', 'msaa', 'click') { Write-Host "  - $($wayNames[$way])" }
+    Write-Host 'El clic solo si lo aceptas ahora: el ratón va un instante a la opción y vuelve a su lugar. Antes'
+    Write-Host 'se comprueba que en ese punto esté esa opción, dentro del menú y en la pantalla del panel.'
+    $withClick = Confirm-Step '¿Probar también el clic del ratón, si las otras formas no funcionan?'
+    if (-not (Confirm-Step "¿Abrir el menú de «$Participante» y elegir la opción que toque?")) { return }
     $menu = Open-Menu $panel $Participante 'paso 1'
     if ($menu -eq [IntPtr]::Zero) {
         Add-Result 'Invoke en «Más opciones para…» NO abre el menú.'
@@ -597,10 +957,9 @@ try {
     } else {
         Add-Result 'Invoke en «Más opciones para…» abre el menú.'
     }
-    $items = @(Read-Menu $menu)
-    $names = @($items | ForEach-Object { $_.Name.Trim() })
+    $names = @(Read-Menu $menu | ForEach-Object { $_.Name.Trim() })
 
-    # 2. Spotlight.
+    # 2. Spotlight (or remove it, if the person already has it), trying each way until one works.
     if ($names -ccontains $QuitarDestacado) {
         Write-Log "«$Participante» ya está destacado: el menú ofrece «$QuitarDestacado». Se probará quitarlo." Yellow
         $choice = $QuitarDestacado
@@ -614,34 +973,27 @@ try {
         Close-Menu $panel $menu $Participante
         return
     }
-    Write-Log "Se elige «$choice» para «$Participante» con Invoke."
-    if (-not (Select-Option $panel $menu $choice)) {
-        Close-Menu $panel $menu $Participante
-        return
+    $wanted = $choice -cne $QuitarDestacado
+    $spotlighted = -not $wanted
+    $ways = @('invoke', 'focus', 'msaa')
+    if ($withClick) { $ways += 'click' }
+    foreach ($way in $ways) {
+        $result = Invoke-Way $panel $menu $Participante $choice $wanted $way
+        $menu = [IntPtr]::Zero
+        if ($result -eq 'done') { $script:chooseWith = $way; break }
+        if ($result -eq 'stop') { break }
     }
-    $spotlighted = $choice -cne $QuitarDestacado
-    Write-Host ''
-    $seen = Read-Answer '¿Se ve el cambio en Zoom? (S/N)'
-    Add-Result ("Invoke en «$choice»: " + $(if ($seen -match '^\s*[sS]') { 'Zoom hizo el cambio.' } else { 'NO se vio el cambio en Zoom.' }))
-    if (@(Find-Menu $panel).Count -gt 0) {
-        Write-Log 'El menú sigue abierto después de elegir. Se prueba cómo cerrarlo.' Yellow
-        Close-Menu $panel (Find-Menu $panel)[0] $Participante
-    }
-
-    # 3. Check by opening the menu again, as the app will do.
-    Start-Sleep -Milliseconds 800
-    $menu = Open-Menu $panel $Participante 'paso 3, comprobar'
-    if ($menu -eq [IntPtr]::Zero) { return }
-    $names = @(Read-Menu $menu | ForEach-Object { $_.Name.Trim() })
-    $shows = $names -ccontains $QuitarDestacado
-    if ($shows -eq $spotlighted) {
-        Add-Result "Comprobar abriendo otra vez el menú: funciona («$QuitarDestacado» $(if ($shows) { 'aparece' } else { 'ya no aparece' }))."
+    if (@(Find-Menu $panel).Count -gt 0) { Close-Menu $panel (Find-Menu $panel)[0] $Participante }
+    if ($script:chooseWith) {
+        $spotlighted = $wanted
+        Write-Host ''
+        $seen = Read-Answer '¿Se ve el cambio en Zoom? (S/N)'
+        Add-Result ("Elegir «$choice» con $($wayNames[$script:chooseWith]), a la vista: " + $(if ($seen -match '^\s*[sS]') { 'Zoom hizo el cambio.' } else { 'NO se vio el cambio en Zoom.' }))
     } else {
-        Add-Result "Comprobar abriendo otra vez el menú: NO coincide («$QuitarDestacado» $(if ($shows) { 'aparece' } else { 'no aparece' }))."
+        Add-Result "Ninguna de las formas probadas elige «$choice»."
     }
 
-    # 4. Close without choosing: each way gets its own open menu. The one from step 3 is still open.
-    $first = $true
+    # 3. Close without choosing: each way gets its own open menu.
     foreach ($way in 'invoke', 'collapse', 'close') {
         if ($way -eq 'collapse') {
             $row = Find-Row $panel $Participante
@@ -650,27 +1002,24 @@ try {
                 continue
             }
         }
-        if (-not $first) {
-            Start-Sleep -Milliseconds 500
-            $menu = Open-Menu $panel $Participante "paso 4, cerrar con «$way»"
-            if ($menu -eq [IntPtr]::Zero) { break }
-        }
-        $first = $false
+        Start-Sleep -Milliseconds 500
+        $menu = Open-Menu $panel $Participante "paso 3, cerrar con «$way»"
+        if ($menu -eq [IntPtr]::Zero) { break }
         if (-not (Test-Closing $panel $menu $Participante $way)) {
             $null = Read-Host 'El menú sigue abierto. Ciérralo con Esc, haz clic en esta ventana y presiona Enter'
         }
     }
 
-    # 5. Leave the meeting as it was.
-    if ($spotlighted -and (Confirm-Step "¿Quitar el destacado de «$Participante» para dejar la reunión como estaba?")) {
-        Start-Sleep -Milliseconds 500
-        $menu = Open-Menu $panel $Participante 'paso 5'
-        if ($menu -ne [IntPtr]::Zero -and (Select-Option $panel $menu $QuitarDestacado)) {
+    # 4. Leave the meeting as it was, with the way that worked.
+    if ($spotlighted -and -not $script:chooseWith) {
+        Write-Log "«$Participante» sigue destacado y ninguna forma funcionó: quítale el destacado a mano en Zoom." Yellow
+    } elseif ($spotlighted -and (Confirm-Step "¿Quitar el destacado de «$Participante» para dejar la reunión como estaba?")) {
+        $result = Invoke-Way $panel ([IntPtr]::Zero) $Participante $QuitarDestacado $false $script:chooseWith
+        if ($result -eq 'done') {
             $seen = Read-Answer '¿Se quitó el destacado en Zoom? (S/N)'
-            Add-Result ("Invoke en «$QuitarDestacado»: " + $(if ($seen -match '^\s*[sS]') { 'Zoom hizo el cambio.' } else { 'NO se vio el cambio en Zoom.' }))
-            if (@(Find-Menu $panel).Count -gt 0) { Close-Menu $panel (Find-Menu $panel)[0] $Participante }
-        } elseif ($menu -ne [IntPtr]::Zero) {
-            Close-Menu $panel $menu $Participante
+            Add-Result ("Quitar el destacado con $($wayNames[$script:chooseWith]), a la vista: " + $(if ($seen -match '^\s*[sS]') { 'Zoom hizo el cambio.' } else { 'NO se vio el cambio en Zoom.' }))
+        } else {
+            Write-Log "No se pudo quitar el destacado: quítalo a mano en Zoom." Yellow
         }
     }
 } catch {
