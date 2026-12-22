@@ -29,12 +29,25 @@ impl Lab {
     }
 
     fn with_config(config: Config) -> Self {
+        Self::with_platform(config, |platform| platform)
+    }
+
+    fn with_platform(config: Config, edit: impl FnOnce(Platform) -> Platform) -> Self {
         let system = MockSystem::new(Duration::from_millis(50));
         let seen: Arc<Mutex<Vec<Snapshot>>> = Arc::default();
         let sink = seen.clone();
-        let engine =
-            Engine::new(system.platform(), &test_dir(), config, move |snapshot| sink.lock().unwrap().push(snapshot));
+        let platform = edit(system.platform());
+        let engine = Engine::new(platform, &test_dir(), config, move |snapshot| sink.lock().unwrap().push(snapshot));
         Self { engine: Arc::new(engine), system, seen }
+    }
+
+    /// The trial app on Windows: the simulated Zoom stands in for the real one.
+    fn trial() -> Self {
+        Self::with_platform(Config::simulated(), |platform| Platform {
+            sources: Sources { zoom: Source::Real, ..platform.sources },
+            trial: true,
+            ..platform
+        })
     }
 
     /// Same system, but Zoom is left to the volunteer.
@@ -396,6 +409,7 @@ async fn the_system_check_reports_each_problem() {
             // Out of a meeting there is nobody to read.
             "Panel de participantes",
             "Nuestra cámara en Zoom",
+            "Menú de Zoom",
             "Segunda ventana de Zoom",
             "Ventana multimedia de JW Library",
             "Capturas de Zoom en OBS",
@@ -425,9 +439,9 @@ fn offer(lab: &Lab) -> UpdateOffer {
     lab.engine.snapshot().update.expect("there should be an update")
 }
 
-/// An update was found and Zoom is closed.
+/// An update was found and Zoom is closed. Only a real Zoom can block it.
 async fn lab_with_update() -> Lab {
-    let lab = Lab::new();
+    let lab = Lab::trial();
     lab.system.simulate(SimulatorChange::InMeeting { on: false });
     lab.engine.check_for_update().await;
     assert_eq!(offer(&lab).blocked, None);
@@ -495,13 +509,17 @@ async fn a_meeting_blocks_the_installation() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_the_simulated_meeting_can_be_ignored() {
-    let system = MockSystem::new(Duration::ZERO);
-    let engine = Engine::new(system.platform(), &test_dir(), Config::simulated(), |_| {}).ignoring_meeting();
-    engine.check_for_update().await;
-    assert_eq!(engine.snapshot().update.unwrap().blocked, None);
-    engine.run(Action::PutSpeaker).await.unwrap();
-    assert!(engine.install_update().await.is_err(), "the state still blocks it");
+async fn only_a_simulated_meeting_is_ignored() {
+    // Always in a meeting, as in the published app.
+    let lab = Lab::new();
+    lab.engine.check_for_update().await;
+    assert_eq!(offer(&lab).blocked, None);
+    lab.run(Action::PutSpeaker).await;
+    assert!(lab.engine.install_update().await.is_err(), "the state still blocks it");
+
+    let real = Lab::trial();
+    real.engine.check_for_update().await;
+    assert!(offer(&real).blocked.unwrap().contains("reunión"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1116,4 +1134,110 @@ async fn the_zoom_test_reads_without_touching_zoom() {
     lab.system.simulate(SimulatorChange::InMeeting { on: false });
     assert_eq!(lab.engine.read_zoom().await.unwrap().participants, []);
     assert!(Lab::with_zoom_by_hand().engine.read_zoom().await.is_err());
+}
+
+fn people_in_meeting(lab: &Lab) -> Vec<String> {
+    lab.system.simulator_state().participants.into_iter().map(|person| person.id).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_zoom_test_spotlights_one_person_and_checks_it() {
+    use crate::machine::runner::zoom_test::ZoomTest::{AddSpotlight, Check, RemoveSpotlight, Spotlight};
+    let lab = Lab::trial();
+    let test = |id: &str, test| lab.engine.test_zoom(id.into(), test);
+    assert_eq!(test("carlos", Check).await.unwrap(), "No está destacado, según su menú.");
+    assert!(lab.system.take_changes().is_empty(), "checking changes nothing");
+
+    test("carlos", Spotlight).await.unwrap();
+    test("own", AddSpotlight).await.unwrap();
+    assert_eq!(lab.system.spotlighted(), ["carlos", "own"]);
+    assert_eq!(test("own", Check).await.unwrap(), "Está destacado, según su menú.");
+    test("carlos", RemoveSpotlight).await.unwrap();
+    assert_eq!(lab.system.spotlighted(), ["own"]);
+    assert_eq!(
+        lab.engine.snapshot().log[0].text,
+        "Prueba en Zoom: Quitar destacado (carlos). No está destacado, según su menú."
+    );
+
+    let error = test("jose", Spotlight).await.unwrap_err();
+    assert!(error.contains("cámara apagada"), "{error}");
+    assert_eq!(lab.engine.snapshot().log[0].level, LogLevel::Error);
+    lab.run(Action::PutSpeaker).await;
+    assert!(test("carlos", Check).await.is_err(), "only in the normal state");
+
+    assert!(Lab::new().engine.test_zoom("carlos".into(), Check).await.is_err(), "only in the trial app");
+    assert!(Lab::with_zoom_by_hand().engine.test_zoom("carlos".into(), Check).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_done_in_zoom_with_the_panel_on_the_tvs() {
+    let lab = Lab::trial();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    lab.system.move_panel(crate::platform::desk::Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
+    lab.run(Action::ShowImage).await;
+    let AppState::Error { step, message, .. } = lab.state() else { panic!("it should stop") };
+    assert_eq!(step, "Destacar nuestra cámara en Zoom");
+    assert!(message.contains("teles"), "{message}");
+    assert!(lab.system.spotlighted().is_empty());
+    assert!(!lab.system.take_changes().iter().any(|change| change.what.contains("spotlight")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wrong_text_of_zoom_stops_without_spotlighting() {
+    let mut config = Config::simulated();
+    // Only a part of «Destacar para todos».
+    config.zoom.spotlight = "Destacar".into();
+    let lab = Lab::with_config(config);
+    lab.go_to(Mode::SpeakerOnTv).await;
+    lab.run(Action::ShowImage).await;
+    let AppState::Error { message, .. } = lab.state() else { panic!("it should stop") };
+    assert!(message.contains("Configuración"), "{message}");
+    assert!(lab.system.spotlighted().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn quitar_written_by_mistake_never_takes_anybody_out() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    assert_eq!(lab.system.spotlighted(), ["jose", "maria"]);
+    let mut config = lab.engine.config();
+    config.zoom.remove_spotlight = "Quitar".into();
+    lab.engine.save_config(config).await.unwrap();
+    let everybody = people_in_meeting(&lab);
+
+    lab.run(Action::EndAssignment).await;
+    let AppState::Error { step, message, .. } = lab.state() else { panic!("it should stop") };
+    assert_eq!(step, "Quitar los destacados en Zoom");
+    assert!(message.contains("parte de"), "{message}");
+    assert_eq!(people_in_meeting(&lab), everybody);
+    assert_eq!(lab.system.spotlighted(), ["jose", "maria"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_with_a_doubt_is_never_spotlighted_or_touched() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    let mut people = lab.system.simulator_state().participants;
+    let jose = people.iter_mut().find(|person| person.id == "jose").unwrap();
+    jose.doubt = Some("Hay otro participante con el mismo nombre.".into());
+    lab.system.set_participants(people);
+    lab.run(Action::EndAssignment).await;
+    let AppState::Error { message, .. } = lab.state() else { panic!("it should stop") };
+    assert!(message.contains("no puede usar"), "{message}");
+    assert_eq!(lab.system.spotlighted(), ["jose", "maria"], "nothing was removed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_spotlight_replaces_the_one_of_the_speaker() {
+    let lab = Lab::trial();
+    lab.engine.test_zoom("carlos".into(), crate::machine::runner::zoom_test::ZoomTest::Spotlight).await.unwrap();
+    lab.go_to(Mode::ImageShown).await;
+    assert_eq!(lab.system.spotlighted(), ["own"], "«Reemplazar destacado»");
+    let items = lab.engine.check_system().await;
+    assert_eq!(
+        lab.check(&items, "Menú de Zoom"),
+        (CheckStatus::Ok, "Se abre y se cierra. Nuestra cámara está destacada".into())
+    );
+    lab.run(Action::HideImage).await;
+    assert!(lab.system.spotlighted().is_empty());
 }

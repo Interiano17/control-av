@@ -74,7 +74,7 @@
       <ActionLog entries={snapshot.log} />
       {#if snapshot.trial}
         <WindowTests {snapshot} />
-        <ZoomTests />
+        <ZoomTests {snapshot} />
       {/if}
       {#if app.simulator}
         <SimulatorPanel {app} simulator={app.simulator} sources={snapshot.sources} />

@@ -572,3 +572,61 @@ fn the_projector_is_not_closed_if_it_changed_or_touches_the_timer() {
     assert!(lab.close_projector(PROJECTOR, TV).is_err());
     assert!(lab.changes.is_empty());
 }
+
+const PANEL: u64 = 8;
+const MENU: u64 = 9;
+const MENU_CLASS: &str = "WCN_ModelessWnd";
+
+/// The participants panel on the AV monitor with the menu of a participant open next to it.
+fn with_menu() -> Lab {
+    let mut windows = vec![
+        OpenWindow {
+            owner: PANEL,
+            topmost: true,
+            class_name: MENU_CLASS.into(),
+            ..floating(MENU, "", "Zoom", Area { x: display(2).x + 600, y: 300, width: 290, height: 340 })
+        },
+        floating(PANEL, "Participantes (4)", "Zoom", at(2, 300)),
+    ];
+    windows.extend(Lab::new().desk.into_inner().windows);
+    Lab::with(windows)
+}
+
+impl Lab {
+    fn close_menu(&mut self, menu: u64, owner: u64) -> Result<()> {
+        self.act(|lab, guard, _| close_menu(lab, guard, &window(menu), &window(owner), MENU_CLASS))
+    }
+}
+
+#[test]
+fn the_menus_of_a_window_are_found_by_owner_and_class() {
+    let lab = with_menu();
+    let desk = lab.desk.borrow();
+    assert_eq!(desk.owned_by(PANEL, MENU_CLASS), [WindowRef { id: MENU, title: String::new() }]);
+    assert_eq!(desk.owned_by(PANEL, "wcn_modelesswnd").len(), 1, "Windows does not mind uppercase in classes");
+    assert!(desk.owned_by(ZOOM, MENU_CLASS).is_empty(), "a menu of another window");
+    assert!(desk.owned_by(PANEL, "Otra").is_empty());
+    assert!(desk.owned_by(PANEL, " ").is_empty(), "without a class nothing is a menu");
+}
+
+#[test]
+fn closing_a_menu_never_closes_anything_else() {
+    let mut lab = with_menu();
+    assert!(lab.close_menu(PANEL, PANEL).is_err(), "the panel is not its own menu");
+    assert!(lab.close_menu(MENU, ZOOM).is_err(), "not the owner it was asked for");
+    assert!(lab.changes.is_empty());
+
+    lab.close_menu(MENU, PANEL).unwrap();
+    assert_eq!(lab.changes, [("close", MENU)]);
+    // Closed in between, by Zoom: nothing to do.
+    lab.close_menu(MENU, PANEL).unwrap();
+    assert_eq!(lab.changes.len(), 1);
+
+    let mut stuck = with_menu();
+    stuck.stuck = vec![MENU];
+    assert!(stuck.close_menu(MENU, PANEL).is_err());
+    let mut on_timer = with_menu();
+    on_timer.window(MENU, |menu| (menu.frame, menu.bounds) = (at(TIMER, 10), at(TIMER, 10)));
+    assert!(on_timer.close_menu(MENU, PANEL).unwrap_err().to_string().contains("timer"));
+    assert!(stuck.changes.is_empty() && on_timer.changes.is_empty());
+}

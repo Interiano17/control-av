@@ -121,7 +121,6 @@ pub enum CloseAnswer {
 
 pub struct Engine {
     platform: Platform,
-    ignore_meeting: bool,
     config_file: ConfigFile,
     assignments: AssignmentsFile,
     tested: window_test::Moved,
@@ -181,7 +180,6 @@ impl Engine {
         let zoom_by_hand = platform.zoom_use() != ZoomUse::Controls;
         Self {
             platform,
-            ignore_meeting: false,
             config_file,
             assignments,
             tested: Arc::default(),
@@ -616,7 +614,9 @@ async fn run_guarded(step: Step, context: &Context) -> Result<(), String> {
     guarded(async move { step.run(&context).await }).await
 }
 
-async fn guarded(work: impl Future<Output = Result<(), String>> + Send + 'static) -> Result<(), String> {
+async fn guarded<T: Send + 'static>(
+    work: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
     tokio::spawn(work).await.unwrap_or_else(|_| Err("Ocurrió un error inesperado en la app.".into()))
 }
 

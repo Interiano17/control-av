@@ -116,6 +116,22 @@ impl WindowManager for WindowsManager {
         let (window, pattern, display, guard) = (window.clone(), pattern.clone(), display.clone(), guard.clone());
         self.change(move |hands, _| desk::close_projector(hands, &guard, &window, &pattern, &display)).await
     }
+
+    async fn owned_by(&self, owner: &WindowRef, class_name: &str) -> Result<Vec<WindowRef>> {
+        let (owner, class_name) = (owner.id, class_name.to_string());
+        self.read(move |desk| Ok(desk.owned_by(owner, &class_name))).await
+    }
+
+    async fn close_menu(
+        &self,
+        menu: &WindowRef,
+        owner: &WindowRef,
+        class_name: &str,
+        guard: &TimerGuard,
+    ) -> Result<()> {
+        let (menu, owner, class_name, guard) = (menu.clone(), owner.clone(), class_name.to_string(), guard.clone());
+        self.change(move |hands, _| desk::close_menu(hands, &guard, &menu, &owner, &class_name)).await
+    }
 }
 
 fn handle(id: u64) -> HWND {

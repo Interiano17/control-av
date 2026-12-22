@@ -1,10 +1,19 @@
-//! The real Zoom, read with UI Automation. What the panel means is decided in `platform::zoom_panel`;
-//! here it is only read.
+//! The real Zoom, read and used with UI Automation. What the panel and its menus mean is decided in
+//! `platform::zoom_panel` and `platform::zoom_menu`; here they are only read and pressed.
+//!
+//! Every action goes through the menu of the person in the participants panel, one menu at a time:
+//! the panel is found and read again, the menu button is pressed (Invoke), the menu is waited for
+//! (a window of `menu_class` owned by the panel), read, and either an option is chosen or it is
+//! closed the way the settings say. Each step checks the one before.
 //!
 //! UI Automation needs COM, and a call can block while Zoom does not answer. So it runs on a thread
 //! of its own that keeps COM ready, and each reading has a time limit. A thread that did not answer
 //! in time is left behind: it ends by itself when it is free, and the next reading starts another one.
+//!
+//! An action on a menu goes on by itself when nobody waits for it anymore, for example when the time
+//! of its step is up, but only to close the menu: it never chooses an option after that.
 
+mod press;
 mod tree;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,12 +25,18 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uiautomation::UIAutomation;
 
-use crate::config::Config;
-use crate::platform::zoom_panel;
-use crate::platform::{Displays, Participant, PlatformError, Result, WindowManager, ZoomController};
+use crate::config::{Config, MenuClose};
+use crate::platform::timer_guard::TimerGuard;
+use crate::platform::zoom_menu::{self, MenuAction};
+use crate::platform::zoom_panel::{self, Node};
+use crate::platform::{Displays, Participant, PlatformError, Result, WindowManager, WindowRef, ZoomController};
+use press::ButtonPress;
 
 /// Less than the limit of the reads that wait for it, so this one gives the reason.
 const READ_LIMIT: Duration = Duration::from_secs(4);
+/// How long a menu may take to open or to close.
+const MENU_WAIT: Duration = Duration::from_secs(2);
+const MENU_LOOK: Duration = Duration::from_millis(100);
 
 type Automation = std::result::Result<UIAutomation, String>;
 type Job = Box<dyn FnOnce(&Automation) + Send>;
@@ -32,12 +47,32 @@ struct Worker {
     number: u64,
 }
 
-pub struct UiaZoom {
+pub struct UiaZoom(Arc<Zoom>);
+
+struct Zoom {
     windows: Arc<dyn WindowManager>,
     displays: Arc<dyn Displays>,
     worker: Mutex<Option<Worker>>,
     /// Threads started so far.
     started: AtomicU64,
+    /// Held from opening a menu until it is closed, so two never overlap.
+    menu_turn: tokio::sync::Mutex<()>,
+}
+
+/// A menu open on one person.
+struct OpenMenu {
+    panel: WindowRef,
+    person: Participant,
+    menu: WindowRef,
+}
+
+/// The error of the action, and the one of closing the menu after it, if any.
+fn both<T>(done: Result<T>, closed: Result<()>) -> Result<T> {
+    match (done, closed) {
+        (done, Ok(())) => done,
+        (Ok(_), Err(closing)) => Err(closing),
+        (Err(error), Err(closing)) => Err(other(format!("{error} {closing}"))),
+    }
 }
 
 fn other(message: impl Into<String>) -> PlatformError {
@@ -50,7 +85,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Until it is answered, dropping it leaves the thread behind.
 struct Waiting<'a> {
-    zoom: &'a UiaZoom,
+    zoom: &'a Zoom,
     number: u64,
     abandoned: Arc<AtomicBool>,
     answered: bool,
@@ -70,11 +105,61 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// Set when nobody waits for the action anymore.
+struct GiveUp(Arc<AtomicBool>);
+
+impl Drop for GiveUp {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn given_up(flag: &AtomicBool) -> Result<()> {
+    if flag.load(Ordering::SeqCst) {
+        return Err(other("La acción ya se había dado por fallida."));
+    }
+    Ok(())
+}
+
 impl UiaZoom {
     pub fn new(windows: Arc<dyn WindowManager>, displays: Arc<dyn Displays>) -> Self {
-        Self { windows, displays, worker: Mutex::default(), started: AtomicU64::new(0) }
+        Self(Arc::new(Zoom {
+            windows,
+            displays,
+            worker: Mutex::default(),
+            started: AtomicU64::new(0),
+            menu_turn: tokio::sync::Mutex::default(),
+        }))
     }
 
+    /// Runs an action on a menu apart, so that it can still close the menu if nobody waits for it.
+    async fn on_menu<T, F>(
+        &self,
+        config: &Config,
+        id: &str,
+        work: impl FnOnce(Arc<Zoom>, Config, String, Arc<AtomicBool>) -> F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let flag = Arc::new(AtomicBool::new(false));
+        let _waiting = GiveUp(flag.clone());
+        let task = tokio::spawn(work(self.0.clone(), config.clone(), id.to_string(), flag));
+        task.await.unwrap_or_else(|_| Err(other("Ocurrió un error inesperado en la app.")))
+    }
+
+    async fn act(&self, config: &Config, id: &str, action: MenuAction) -> Result<()> {
+        self.on_menu(
+            config,
+            id,
+            move |zoom, config, id, flag| async move { zoom.act(&config, &id, action, &flag).await },
+        )
+        .await
+    }
+}
+
+impl Zoom {
     /// Gives the job to the thread, starting one if there is none.
     fn send(&self, job: Job) -> Result<u64> {
         let mut worker = lock(&self.worker);
@@ -129,32 +214,188 @@ impl UiaZoom {
         waiting.answered = true;
         result
     }
-}
 
-const NOT_YET: &str = "La app todavía no destaca en Zoom. Hazlo a mano.";
+    /// The panel, where the app may use it, and the person read again in it, without any doubt.
+    async fn person(&self, config: &Config, id: &str) -> Result<(WindowRef, Participant)> {
+        let panel = zoom_panel::locate(self.windows.as_ref(), self.displays.as_ref(), config, true).await?;
+        let window = panel.id;
+        let tree = self.on_zoom(move |automation| tree::read(automation, window)).await?;
+        let person = zoom_panel::person_to_act_on(zoom_panel::participants(&tree, &config.zoom)?, id)?;
+        Ok((panel, person))
+    }
+
+    async fn menus(&self, panel: &WindowRef, config: &Config) -> Result<Vec<WindowRef>> {
+        self.windows.owned_by(panel, config.zoom.menu_class.trim()).await
+    }
+
+    /// The menus of the panel once some are `open`, or once there are none; or what there is when
+    /// the time is up.
+    async fn wait_for_menus(&self, panel: &WindowRef, config: &Config, open: bool) -> Result<Vec<WindowRef>> {
+        let deadline = tokio::time::Instant::now() + MENU_WAIT;
+        loop {
+            let menus = self.menus(panel, config).await?;
+            if menus.is_empty() != open || tokio::time::Instant::now() >= deadline {
+                return Ok(menus);
+            }
+            tokio::time::sleep(MENU_LOOK).await;
+        }
+    }
+
+    async fn press_button(&self, config: &Config, panel: &WindowRef, name: &str, press: ButtonPress) -> Result<()> {
+        let (window, prefix, name) = (panel.id, config.zoom.more_options.clone(), name.to_string());
+        self.on_zoom(move |automation| press::press_button(automation, window, &prefix, &name, press)).await
+    }
+
+    /// Opens the menu of one person, and only that one.
+    async fn open_menu(&self, config: &Config, id: &str) -> Result<OpenMenu> {
+        if config.zoom.menu_class.trim().is_empty() {
+            return Err(other("Falta indicar en Configuración: clase de la ventana del menú de Zoom."));
+        }
+        let (panel, person) = self.person(config, id).await?;
+        if !self.menus(&panel, config).await?.is_empty() {
+            return Err(other(
+                "Ya hay un menú abierto en el panel de participantes de Zoom. Ciérralo con Esc y vuelve a intentarlo.",
+            ));
+        }
+        let pressed = self.press_button(config, &panel, &person.name, ButtonPress::Invoke).await;
+        let menus = self.wait_for_menus(&panel, config, true).await?;
+        let menu = match (pressed, menus.as_slice()) {
+            (Ok(()), [menu]) => menu.clone(),
+            (pressed, menus) => {
+                // A press that did not return in time may still have opened it.
+                if let [menu] = menus {
+                    let open = OpenMenu { panel, person, menu: menu.clone() };
+                    let closed = self.close_menu(config, &open).await;
+                    let error = pressed.err().unwrap_or_else(|| other("Zoom abrió el menú con un error."));
+                    return both(Err(error), closed);
+                }
+                pressed?;
+                return Err(other(match menus.len() {
+                    0 => format!("Zoom no abrió el menú de {}.", person.name),
+                    count => format!("Zoom abrió {count} menús en el panel de participantes. Ciérralos con Esc."),
+                }));
+            }
+        };
+        let open = OpenMenu { panel, person, menu };
+        if let Err(error) = self.check_place(config, &open.menu).await {
+            let closed = self.close_menu(config, &open).await;
+            return both(Err(error), closed);
+        }
+        Ok(open)
+    }
+
+    /// A menu that falls on the TVs or the timer is closed right away.
+    async fn check_place(&self, config: &Config, menu: &WindowRef) -> Result<()> {
+        let area = self.windows.placement(menu).await?.area;
+        let forbidden = zoom_panel::forbidden_screens(&self.displays.list().await?, config, true)?;
+        match zoom_panel::touches_forbidden(area, &forbidden) {
+            Some(what) => Err(other(format!(
+                "El menú de Zoom se abrió sobre la pantalla de {what}. Pon el panel de participantes más al centro del monitor del equipo AV."
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    async fn read_menu(&self, menu: &WindowRef) -> Result<Node> {
+        let window = menu.id;
+        self.on_zoom(move |automation| tree::read(automation, window)).await
+    }
+
+    /// Whether the menu went away by itself, as after choosing an option.
+    async fn menu_gone(&self, config: &Config, open: &OpenMenu) -> Result<()> {
+        if self.wait_for_menus(&open.panel, config, false).await?.is_empty() {
+            return Ok(());
+        }
+        Err(other(format!("El menú de Zoom de {} sigue abierto. Ciérralo con Esc.", open.person.name)))
+    }
+
+    /// Closes the menu without choosing anything, the way the settings say, and checks it is gone.
+    async fn close_menu(&self, config: &Config, open: &OpenMenu) -> Result<()> {
+        if self.menus(&open.panel, config).await?.is_empty() {
+            return Ok(());
+        }
+        let name = &open.person.name;
+        match config.zoom.menu_close {
+            MenuClose::Invoke => self.press_button(config, &open.panel, name, ButtonPress::Invoke).await?,
+            MenuClose::Collapse => self.press_button(config, &open.panel, name, ButtonPress::Collapse).await?,
+            MenuClose::CloseWindow => {
+                // Only the trial app has the real Zoom.
+                let guard = TimerGuard::new(config, true)?;
+                let class = config.zoom.menu_class.trim();
+                self.windows.close_menu(&open.menu, &open.panel, class, &guard).await?;
+            }
+        }
+        self.menu_gone(config, open).await
+    }
+
+    /// Opens the menu of one person, chooses what `action` needs, and leaves no menu open.
+    async fn act(&self, config: &Config, id: &str, action: MenuAction, flag: &AtomicBool) -> Result<()> {
+        let _turn = self.menu_turn.lock().await;
+        given_up(flag)?;
+        let open = self.open_menu(config, id).await?;
+        let chosen = match self.read_menu(&open.menu).await {
+            Ok(menu) => zoom_menu::choose(&menu, action, &config.zoom, &open.person),
+            Err(error) => Err(error),
+        };
+        let text = match chosen {
+            Ok(Some(text)) => text,
+            // Already done, or nothing to choose.
+            done => return both(done.map(|_| ()), self.close_menu(config, &open).await),
+        };
+        if let Err(error) = given_up(flag) {
+            return both(Err(error), self.close_menu(config, &open).await);
+        }
+        let window = open.menu.id;
+        let pressed = self.on_zoom(move |automation| press::press_option(automation, window, &text)).await;
+        // Choosing closes the menu. If it is still there, it is closed like when nothing is chosen.
+        let closed = match self.menu_gone(config, &open).await {
+            Ok(()) => Ok(()),
+            Err(_) => self.close_menu(config, &open).await,
+        };
+        both(pressed, closed)
+    }
+
+    /// Opens the menu of one person, reads it and closes it without choosing anything.
+    async fn spotlighted(&self, config: &Config, id: &str, flag: &AtomicBool) -> Result<bool> {
+        let _turn = self.menu_turn.lock().await;
+        given_up(flag)?;
+        let open = self.open_menu(config, id).await?;
+        let read = match self.read_menu(&open.menu).await {
+            Ok(menu) => zoom_menu::spotlighted(&menu, &config.zoom, &open.person),
+            Err(error) => Err(error),
+        };
+        both(read, self.close_menu(config, &open).await)
+    }
+}
 
 #[async_trait]
 impl ZoomController for UiaZoom {
     async fn in_meeting(&self, config: &Config) -> Result<bool> {
         let pattern = zoom_panel::meeting_pattern(config)?;
-        Ok(!self.windows.find_all(&pattern).await?.is_empty())
+        Ok(!self.0.windows.find_all(&pattern).await?.is_empty())
     }
 
     async fn participants(&self, config: &Config) -> Result<Vec<Participant>> {
-        let panel = zoom_panel::locate(self.windows.as_ref(), self.displays.as_ref(), config, true).await?;
-        let tree = self.on_zoom(move |automation| tree::read(automation, panel.id)).await?;
+        let zoom = &self.0;
+        let panel = zoom_panel::locate(zoom.windows.as_ref(), zoom.displays.as_ref(), config, true).await?;
+        let tree = zoom.on_zoom(move |automation| tree::read(automation, panel.id)).await?;
         zoom_panel::participants(&tree, &config.zoom)
     }
 
-    async fn spotlight(&self, _id: &str) -> Result<()> {
-        Err(other(NOT_YET))
+    async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool> {
+        self.on_menu(config, id, |zoom, config, id, flag| async move { zoom.spotlighted(&config, &id, &flag).await })
+            .await
     }
 
-    async fn add_spotlight(&self, _id: &str) -> Result<()> {
-        Err(other(NOT_YET))
+    async fn spotlight(&self, config: &Config, id: &str) -> Result<()> {
+        self.act(config, id, MenuAction::Spotlight).await
     }
 
-    async fn remove_spotlight(&self, _id: &str) -> Result<()> {
-        Err(other(NOT_YET))
+    async fn add_spotlight(&self, config: &Config, id: &str) -> Result<()> {
+        self.act(config, id, MenuAction::AddSpotlight).await
+    }
+
+    async fn remove_spotlight(&self, config: &Config, id: &str) -> Result<()> {
+        self.act(config, id, MenuAction::RemoveSpotlight).await
     }
 }

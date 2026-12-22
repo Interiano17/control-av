@@ -46,6 +46,7 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::test_window,
             commands::shown_on_tv,
             commands::read_zoom,
+            commands::test_zoom,
             commands::install_update,
             commands::dismiss_update,
             commands::get_simulator,
@@ -98,13 +99,9 @@ pub fn run() {
                 app.handle().plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
                 platform.shortcuts = Some(Arc::new(platform::shortcuts::GlobalShortcuts::new(handle.clone())));
             }
-            let mut engine = Engine::new(platform, &dir, Config::defaults_for(sources), move |snapshot| {
+            let engine = Engine::new(platform, &dir, Config::defaults_for(sources), move |snapshot| {
                 let _ = SnapshotChanged(snapshot).emit(&handle);
             });
-            // Remove this once `ZoomController` is real, so a meeting blocks the installation.
-            if published {
-                engine = engine.ignoring_meeting();
-            }
             let engine = Arc::new(engine);
             app.manage(simulator);
             app.manage(engine.clone());

@@ -30,6 +30,8 @@ export const commands = {
 	shownOnTv: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("shown_on_tv", undefined, options),
 	/** "Probar Zoom", only in the trial app. */
 	readZoom: (options?: InvokeOptions) => __TAURI_INVOKE<ZoomReading>("read_zoom", undefined, options),
+	/** "Probar Zoom": one action on one person, with its check. Only in the trial app. */
+	testZoom: (participant: string, test: ZoomTest, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_zoom", { participant, test }, options),
 	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 	dismissUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_update", undefined, options),
 	/** `None` outside development builds, or when nothing is simulated. It hides the simulator panel. */
@@ -192,6 +194,18 @@ export type LogEntry = {
 
 export type LogLevel = "info" | "ok" | "error";
 
+/**
+ *  Ways of closing the menu of a participant without choosing anything. Which ones Zoom accepts is
+ *  tested with `scripts/prueba-invoke-zoom.ps1`.
+ */
+export type MenuClose = 
+/**  "Invoke" on the button that opened it, as clicking it again. */
+"invoke" | 
+/**  "Collapse" on that button. No button of the readings offered it. */
+"collapse" | 
+/**  Asks the window of the menu to close, as the app does with the projector. */
+"closeWindow";
+
 /**  States where nothing is wrong. */
 export type Mode = "idle" | "speakerOnTv" | "imageShown" | "assignmentPreparing" | "assignmentLive" | 
 /**  "Terminar con Zoom": no projector, and JW Library on the TVs for the rest of the meeting. */
@@ -227,7 +241,6 @@ export type Participant = {
 	videoOn: boolean,
 	/**  Why the app must not act on this person, in words for the volunteer. */
 	doubt?: string | null,
-	spotlighted: boolean,
 };
 
 /**
@@ -270,6 +283,8 @@ export type SimulatorState = {
 	scene: string,
 	onTv: string,
 	participants: Participant[],
+	/**  Ids of the participants that are spotlighted. */
+	spotlighted: string[],
 	fault?: Fault | null,
 };
 
@@ -407,9 +422,19 @@ export type ZoomConfig = {
 	videoOff: string,
 	/**  Button of the row that only appears while the camera is on. */
 	stopVideo: string,
+	/**
+	 *  Options of the menu of a participant. Chosen only by their exact text: "Quitar", which is
+	 *  only part of one of them, takes the person out of the meeting.
+	 */
 	spotlight: string,
+	/**  What the menu offers instead of `spotlight` when somebody is already spotlighted. */
+	replaceSpotlight: string,
 	addSpotlight: string,
 	removeSpotlight: string,
+	/**  Class of the window of that menu. Its owner is the participants panel. */
+	menuClass: string,
+	/**  How to close that menu without choosing anything. */
+	menuClose: MenuClose,
 };
 
 export type ZoomReading = {
@@ -418,6 +443,11 @@ export type ZoomReading = {
 	/**  How long reading the panel took, to know how it goes with many participants. */
 	milliseconds: number,
 };
+
+/**  What can be tried on one person. */
+export type ZoomTest = 
+/**  Opens the menu, reads it and closes it without choosing anything. */
+"check" | "spotlight" | "addSpotlight" | "removeSpotlight";
 
 export type ZoomWindow = "main" | "second";
 
@@ -470,6 +500,7 @@ export type MockCommandHandlers = {
     testWindow: (args: { role: WindowRole; test: WindowTest }) => null | Promise<null>,
     shownOnTv: () => string | null | Promise<string | null>,
     readZoom: () => ZoomReading | Promise<ZoomReading>,
+    testZoom: (args: { participant: string; test: ZoomTest }) => string | Promise<string>,
     installUpdate: () => null | Promise<null>,
     dismissUpdate: () => void | Promise<void>,
     getSimulator: () => SimulatorState | null | Promise<SimulatorState | null>,
@@ -577,6 +608,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "test_window": calls.push({ command: "testWindow", args }); return mockCommandHandler(mockHandlers.testWindow, "test_window", args);
             case "shown_on_tv": calls.push({ command: "shownOnTv", args }); return mockCommandHandler(mockHandlers.shownOnTv, "shown_on_tv", args);
             case "read_zoom": calls.push({ command: "readZoom", args }); return mockCommandHandler(mockHandlers.readZoom, "read_zoom", args);
+            case "test_zoom": calls.push({ command: "testZoom", args }); return mockCommandHandler(mockHandlers.testZoom, "test_zoom", args);
             case "install_update": calls.push({ command: "installUpdate", args }); return mockCommandHandler(mockHandlers.installUpdate, "install_update", args);
             case "dismiss_update": calls.push({ command: "dismissUpdate", args }); return mockCommandHandler(mockHandlers.dismissUpdate, "dismiss_update", args);
             case "get_simulator": calls.push({ command: "getSimulator", args }); return mockCommandHandler(mockHandlers.getSimulator, "get_simulator", args);

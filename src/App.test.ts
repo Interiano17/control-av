@@ -274,8 +274,11 @@ const config: Config = {
     videoOff: "",
     stopVideo: "",
     spotlight: "",
+    replaceSpotlight: "",
     addSpotlight: "",
     removeSpotlight: "",
+    menuClass: "",
+    menuClose: "closeWindow",
   },
   shortcuts: { showImage: "", hideImage: "", startAssignment: "", endAssignment: "" },
   timing: { stepSeconds: 10, verifySeconds: 3 },
@@ -409,7 +412,7 @@ test("windows are tested one by one only in the trial app", async () => {
 });
 
 test("the Zoom test lists what the app understands of each participant", async () => {
-  const person = { me: false, videoOn: false, doubt: null, spotlighted: false };
+  const person = { me: false, videoOn: false, doubt: null };
   const calls = await open(
     { trial: true },
     {
@@ -431,6 +434,43 @@ test("the Zoom test lists what the app understands of each participant", async (
   expect(screen.getByText("No se sabe")).toBeInTheDocument();
   expect(screen.getByText("Hay otro participante con el mismo nombre.")).toBeInTheDocument();
   expect(calls.calls).toEqual([{ command: "readZoom", args: {} }]);
+});
+
+test("the Zoom test tries the menu only on people without doubts", async () => {
+  const person = { me: false, videoOn: true, doubt: null };
+  const calls = await open(
+    { trial: true },
+    {
+      readZoom: () => ({
+        inMeeting: true,
+        milliseconds: 300,
+        participants: [
+          { ...person, id: "Sala", name: "Sala", me: true },
+          { ...person, id: "iPhone", name: "iPhone", doubt: "Hay otro participante con el mismo nombre." },
+        ],
+      }),
+      testZoom: ({ test }) => {
+        if (test === "addSpotlight") return Promise.reject("El menú de Zoom de Sala no tiene «Añadir destacado».");
+        return "Está destacado, según su menú.";
+      },
+    },
+  );
+  await fireEvent.click(screen.getByText(/Probar Zoom/));
+  await fireEvent.click(button("Leer participantes"));
+  const choose = await screen.findByLabelText("Persona que se prueba");
+  expect(within(choose).queryByText("iPhone")).not.toBeInTheDocument();
+  expect(button("Destacar")).toBeDisabled();
+
+  await fireEvent.change(choose, { target: { value: "Sala" } });
+  calls.clear();
+  await fireEvent.click(button("Destacar"));
+  expect(await screen.findByText("Destacar: Está destacado, según su menú.")).toBeInTheDocument();
+  await fireEvent.click(button("Añadir destacado"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("no tiene «Añadir destacado»");
+  expect(calls.calls).toEqual([
+    { command: "testZoom", args: { participant: "Sala", test: "spotlight" } },
+    { command: "testZoom", args: { participant: "Sala", test: "addSpotlight" } },
+  ]);
 });
 
 test("a person Zoom leaves in doubt cannot be chosen for an assignment", async () => {

@@ -271,8 +271,9 @@ async fn without_a_timer_only_the_tvs_are_refused() {
     assert!(locate(mock.as_ref(), mock.as_ref(), &config, true).await.is_ok());
 }
 
-/// The panels read on the laptops, when they are on this computer. They are not in the repository.
-fn real_panels() -> Vec<(String, Node)> {
+/// The windows of this class read on the laptops, when they are on this computer. They are not in
+/// the repository.
+pub fn real_trees(class: &str) -> Vec<(String, Node)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/diagnostico");
     let mut files = Vec::new();
     let mut pending = vec![dir];
@@ -291,7 +292,7 @@ fn real_panels() -> Vec<(String, Node)> {
         let content = std::fs::read_to_string(&file).unwrap();
         // Each window starts with a line of "=" and its tree starts at the first line without indent.
         for block in content.split("\nVENTANA ").skip(1) {
-            if !block.lines().next().unwrap_or("").contains("class=\"ZPlistPopupContainerWndClass\"") {
+            if !block.lines().next().unwrap_or("").contains(&format!("class=\"{class}\"")) {
                 continue;
             }
             let lines: Vec<(usize, Node)> = block
@@ -307,6 +308,7 @@ fn real_panels() -> Vec<(String, Node)> {
                         "Text" => Kind::Text,
                         "Button" => Kind::Button,
                         "SplitButton" => Kind::SplitButton,
+                        "MenuItem" => Kind::MenuItem,
                         _ => Kind::Other,
                     };
                     Some((
@@ -338,7 +340,7 @@ fn real_panels() -> Vec<(String, Node)> {
 
 #[test]
 fn the_real_panels_read_on_the_laptops_follow_the_rules() {
-    for (file, panel) in real_panels() {
+    for (file, panel) in real_trees("ZPlistPopupContainerWndClass") {
         let people = participants(&panel, &ZoomConfig::default()).unwrap();
         let me = people.iter().filter(|person| person.me).count();
         let doubts = people.iter().filter(|person| person.doubt.is_some()).count();

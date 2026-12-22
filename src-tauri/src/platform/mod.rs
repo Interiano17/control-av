@@ -24,6 +24,7 @@ pub mod shortcuts;
 pub mod timer_guard;
 #[cfg(all(windows, feature = "real-equipment"))]
 mod windows;
+pub mod zoom_menu;
 pub mod zoom_panel;
 
 /// Where the answers of each part come from, so the interface never passes one off as another.
@@ -163,7 +164,6 @@ pub struct Participant {
     pub video_on: bool,
     /// Why the app must not act on this person, in words for the volunteer.
     pub doubt: Option<String>,
-    pub spotlighted: bool,
 }
 
 #[async_trait]
@@ -222,6 +222,16 @@ pub trait WindowManager: Send + Sync {
         display: &Display,
         guard: &TimerGuard,
     ) -> Result<()>;
+    /// Visible windows of this class whose owner is `owner`, like the menus of the Zoom panel.
+    // Only the real Zoom uses menus. Elsewhere it is still built, to be tested.
+    #[cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
+    async fn owned_by(&self, owner: &WindowRef, class_name: &str) -> Result<Vec<WindowRef>>;
+    /// Asks a menu of Zoom to close without choosing anything. Refuses unless, read again right
+    /// before, it is still of that class and still belongs to `owner`.
+    // Only the real Zoom uses menus. Elsewhere it is still built, to be tested.
+    #[cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
+    async fn close_menu(&self, menu: &WindowRef, owner: &WindowRef, class_name: &str, guard: &TimerGuard)
+        -> Result<()>;
 }
 
 #[async_trait]
@@ -231,10 +241,18 @@ pub trait ZoomController: Send + Sync {
     /// Reads the participants panel, and refuses if it is on the screen of the TVs or of the timer
     /// (`zoom_panel::locate`).
     async fn participants(&self, config: &Config) -> Result<Vec<Participant>>;
-    /// Spotlights one person and replaces any other spotlight.
-    async fn spotlight(&self, id: &str) -> Result<()>;
-    async fn add_spotlight(&self, id: &str) -> Result<()>;
-    async fn remove_spotlight(&self, id: &str) -> Result<()>;
+    /// Whether one person is spotlighted. The list does not say it: the real one opens the menu of
+    /// that person, reads it and closes it without choosing anything.
+    ///
+    /// This and the actions below read the panel again first, refuse with it on the TVs or the timer,
+    /// and never act on a person with a doubt.
+    async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool>;
+    /// Spotlights one person and replaces any other spotlight. Nothing to do if already spotlighted.
+    async fn spotlight(&self, config: &Config, id: &str) -> Result<()>;
+    /// Adds a spotlight to the ones there are. Nothing to do if already spotlighted.
+    async fn add_spotlight(&self, config: &Config, id: &str) -> Result<()>;
+    /// Nothing to do if not spotlighted.
+    async fn remove_spotlight(&self, config: &Config, id: &str) -> Result<()>;
 }
 
 #[async_trait]
@@ -276,7 +294,9 @@ pub struct Platform {
 pub enum ZoomUse {
     /// The volunteer does everything in Zoom.
     ByHand,
-    /// The app reads the participants, and the volunteer spotlights.
+    /// The app reads the participants, and the volunteer spotlights. No build uses it now: it is
+    /// the way back if Zoom stops accepting what the app does in its menus (`sources.zoom` by hand
+    /// with a real `zoom` in `assemble`).
     Reads,
     Controls,
 }
@@ -317,8 +337,9 @@ pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
         trial: true,
         ..simulated
     };
-    // Screens and windows go together: a real window cannot be on a simulated screen. Zoom is read
-    // through the real windows, and spotlights are still by hand.
+    // Screens and windows go together: a real window cannot be on a simulated screen. Zoom is
+    // controlled through the real windows. Elsewhere it stays by hand: a simulated Zoom never goes
+    // with real equipment.
     #[cfg(windows)]
     let platform = {
         let manager: Arc<dyn WindowManager> = Arc::new(windows::manager::WindowsManager::default());
@@ -327,7 +348,7 @@ pub fn assemble(simulator: &Arc<MockSystem>) -> Platform {
             zoom: Some(Arc::new(windows::zoom::UiaZoom::new(manager.clone(), screens.clone()))),
             displays: screens,
             windows: manager,
-            sources: Sources { displays: Source::Real, windows: Source::Real, ..platform.sources },
+            sources: Sources { displays: Source::Real, windows: Source::Real, zoom: Source::Real, ..platform.sources },
             ..platform
         }
     };
@@ -353,7 +374,8 @@ mod tests {
         assert_eq!(trial, cfg!(feature = "real-equipment"));
         if trial {
             let windows = if cfg!(windows) { Source::Real } else { Source::Simulated };
-            assert_eq!(sources, Sources { obs: Source::Real, displays: windows, windows, zoom: Source::ByHand });
+            let zoom = if cfg!(windows) { Source::Real } else { Source::ByHand };
+            assert_eq!(sources, Sources { obs: Source::Real, displays: windows, windows, zoom });
         } else {
             assert_eq!(sources, Sources::SIMULATED);
         }

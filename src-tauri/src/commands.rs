@@ -7,7 +7,7 @@ use tauri::{AppHandle, State};
 use crate::checks::CheckItem;
 use crate::config::{Config, WindowRole};
 use crate::machine::runner::window_test::WindowTest;
-use crate::machine::runner::zoom_test::ZoomReading;
+use crate::machine::runner::zoom_test::{ZoomReading, ZoomTest};
 use crate::machine::runner::{CloseAnswer, Engine, Snapshot};
 use crate::machine::state::Action;
 use crate::platform::mock::{MockSystem, SimulatorChange, SimulatorState};
@@ -111,6 +111,12 @@ pub async fn test_window(engine: EngineState<'_>, role: WindowRole, test: Window
 #[tauri::command]
 pub async fn read_zoom(engine: EngineState<'_>) -> Result<ZoomReading, String> {
     engine.read_zoom().await
+}
+
+/// "Probar Zoom": one action on one person, with its check. Only in the trial app.
+#[tauri::command]
+pub async fn test_zoom(engine: EngineState<'_>, participant: String, test: ZoomTest) -> Result<String, String> {
+    engine.test_zoom(participant, test).await
 }
 
 #[tauri::command]

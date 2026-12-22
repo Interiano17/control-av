@@ -25,9 +25,16 @@
     ["videoOn", "Cámara encendida"],
     ["videoOff", "Cámara apagada"],
     ["stopVideo", "Botón para detener el vídeo"],
-    ["spotlight", "Destacar"],
+    ["spotlight", "Destacar (cuando nadie está destacado)"],
+    ["replaceSpotlight", "Reemplazar destacado"],
     ["addSpotlight", "Añadir destacado"],
     ["removeSpotlight", "Quitar destacado"],
+    ["menuClass", "Clase de la ventana del menú"],
+  ] as const;
+  const menuCloses = [
+    ["closeWindow", "Cerrar la ventana del menú"],
+    ["invoke", "Presionar otra vez el botón del menú"],
+    ["collapse", "Contraer el botón del menú"],
   ] as const;
   const projectorSources = [
     ["jwLibrary", "Fuente de JW Library"],
@@ -189,7 +196,17 @@
           {#each zoomTexts as [key, label] (key)}
             <label>Texto: {label}<input bind:value={config.zoom[key]} /></label>
           {/each}
+          <label>
+            Cómo cerrar el menú sin elegir nada
+            <select bind:value={config.zoom.menuClose}>
+              {#each menuCloses as [value, label] (value)}<option {value}>{label}</option>{/each}
+            </select>
+          </label>
         </div>
+        <p class="muted">
+          Las opciones del menú se eligen por su texto completo y exacto, como lo escribe Zoom. Nunca escribas solo «Quitar»:
+          en Zoom esa opción saca a la persona de la reunión.
+        </p>
       </fieldset>
 
       <fieldset>

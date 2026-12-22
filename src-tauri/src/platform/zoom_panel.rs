@@ -6,7 +6,8 @@
 #![cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
 
 use crate::config::{Config, WindowPattern, WindowRole, ZoomConfig};
-use crate::platform::{Displays, Participant, PlatformError, Result, WindowManager, WindowRef};
+use crate::platform::desk::Area;
+use crate::platform::{Display, Displays, Participant, PlatformError, Result, WindowManager, WindowRef};
 
 /// The types of element that matter. The rest are `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub enum Kind {
     Text,
     Button,
     SplitButton,
+    /// An option of the menu of a participant.
+    MenuItem,
     Other,
 }
 
@@ -41,6 +44,21 @@ pub fn meeting_pattern(config: &Config) -> Result<WindowPattern> {
     Ok(pattern)
 }
 
+/// The screens where the app never uses Zoom, with how to name them. `trial` is whether this build
+/// lets a computer have no timer.
+pub fn forbidden_screens(screens: &[Display], config: &Config, trial: bool) -> Result<Vec<(Display, &'static str)>> {
+    let mut forbidden = vec![(config.displays.find_tv(screens)?, "las teles")];
+    if !(trial && config.timer.absent) {
+        forbidden.push((config.displays.find_timer(screens)?, "el timer"));
+    }
+    Ok(forbidden)
+}
+
+/// The name of the forbidden screen that an area touches.
+pub fn touches_forbidden(area: Area, forbidden: &[(Display, &'static str)]) -> Option<&'static str> {
+    forbidden.iter().find(|(screen, _)| area.touches(screen.area())).map(|(_, what)| *what)
+}
+
 /// The panel, only if it is away from the TVs and the timer: the menus that the app opens appear next
 /// to it. `trial` is whether this build lets a computer have no timer.
 pub async fn locate(
@@ -58,18 +76,34 @@ pub async fn locate(
         other("No se encontró el panel de participantes de Zoom. Ábrelo, sepáralo con «Separar» y déjalo en el monitor del equipo AV.")
     })?;
     let area = windows.placement(&panel).await?.area;
-    let screens = displays.list().await?;
-    let tv = config.displays.find_tv(&screens)?;
-    let mut forbidden = vec![(tv, "las teles")];
-    if !(trial && config.timer.absent) {
-        forbidden.push((config.displays.find_timer(&screens)?, "el timer"));
-    }
-    if let Some((_, what)) = forbidden.iter().find(|(screen, _)| area.touches(screen.area())) {
+    let forbidden = forbidden_screens(&displays.list().await?, config, trial)?;
+    if let Some(what) = touches_forbidden(area, &forbidden) {
         return Err(other(format!(
             "El panel de participantes de Zoom toca la pantalla de {what}, y ahí la app no lo usa. Muévelo al monitor del equipo AV."
         )));
     }
     Ok(panel)
+}
+
+/// Someone the app may act on: Zoom left no doubt about who it is or about the camera.
+pub fn usable(person: Participant) -> Result<Participant> {
+    match &person.doubt {
+        Some(doubt) => Err(other(format!("La app no puede usar a {} en Zoom. {doubt}", person.name))),
+        None => Ok(person),
+    }
+}
+
+/// The person to act on, in a list just read.
+pub fn person_to_act_on(people: Vec<Participant>, id: &str) -> Result<Participant> {
+    let mut found = people.into_iter().filter(|person| person.id == id);
+    match (found.next(), found.next()) {
+        (Some(person), None) => usable(person),
+        (Some(person), Some(_)) => Err(other(format!(
+            "La app no puede usar a {} en Zoom. Hay otro participante con el mismo nombre.",
+            person.name
+        ))),
+        (None, _) => Err(PlatformError::ParticipantNotFound(id.into())),
+    }
 }
 
 /// Every participant in the panel, in its order. A header, someone in the waiting room or the button
@@ -125,7 +159,7 @@ fn same_text(a: &str, b: &str) -> bool {
 }
 
 /// "Más opciones para Ana López" gives "Ana López".
-fn menu_owner<'a>(button: &'a str, prefix: &str) -> Option<&'a str> {
+pub fn menu_owner<'a>(button: &'a str, prefix: &str) -> Option<&'a str> {
     let rest = button.trim().strip_prefix(prefix)?.strip_prefix(' ')?.trim();
     (!rest.is_empty()).then_some(rest)
 }
@@ -202,10 +236,9 @@ fn read_row(row: &Node, texts: &ZoomConfig) -> Option<Participant> {
         me,
         video_on: video_on && doubts.is_empty(),
         doubt: (!doubts.is_empty()).then(|| doubts.join(" ")),
-        spotlighted: false,
     })
 }
 
 #[cfg(test)]
 #[path = "zoom_panel_tests.rs"]
-mod tests;
+pub(crate) mod tests;

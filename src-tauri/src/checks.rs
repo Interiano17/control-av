@@ -313,6 +313,18 @@ async fn check_camera(platform: &Platform, config: &Config) -> Result<String> {
     }
 }
 
+/// Opens and closes the menu of our own row without choosing anything. It shows before the meeting
+/// that the app can use the menus, and with which texts.
+async fn check_menu(platform: &Platform, config: &Config) -> Result<String> {
+    let own = own_participant(platform, config).await?;
+    let Some(zoom) = &platform.zoom else { return other("La app no controla Zoom.") };
+    let spotlighted = zoom.spotlighted(config, &own.id).await?;
+    Ok(format!(
+        "Se abre y se cierra. Nuestra cámara {}",
+        if spotlighted { "está destacada" } else { "no está destacada" }
+    ))
+}
+
 /// On the monitor of the AV equipment, and the app understands what it says.
 async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
     let place = check_window(
@@ -376,6 +388,10 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
             item("Panel de participantes", reading, within(LIMIT, check_panel(platform, config)).await),
             item("Nuestra cámara en Zoom", reading, within(LIMIT, check_camera(platform, config)).await),
         ]);
+        // Only where the app spotlights: it is the only check that opens something in Zoom.
+        if platform.zoom_use() == ZoomUse::Controls {
+            items.push(item("Menú de Zoom", reading, within(LIMIT, check_menu(platform, config)).await));
+        }
     } else {
         items.extend([
             by_hand("Reunión de Zoom", "Mira en Zoom que la reunión esté abierta."),

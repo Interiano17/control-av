@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::desk::{self, Area, Desk, Hands, Kept, OpenWindow};
+use super::zoom_menu::{self, MenuAction};
+use super::zoom_panel::{self, Kind, Node};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -57,6 +59,8 @@ struct World {
     kept: Kept,
     in_meeting: bool,
     participants: Vec<Participant>,
+    /// Who is spotlighted, in the order it happened.
+    spotlights: Vec<String>,
     fault: Option<Fault>,
     changes: Vec<Change>,
 }
@@ -74,6 +78,8 @@ pub struct SimulatorState {
     pub scene: String,
     pub on_tv: String,
     pub participants: Vec<Participant>,
+    /// Ids of the participants that are spotlighted.
+    pub spotlighted: Vec<String>,
     pub fault: Option<Fault>,
 }
 
@@ -249,7 +255,6 @@ impl MockSystem {
             me: id == "own",
             video_on,
             doubt: None,
-            spotlighted: false,
         };
         let on = |index: u32, x: i32| Area { x: display(index).x + x, y: 80, width: 900, height: 700 };
         let item =
@@ -295,6 +300,7 @@ impl MockSystem {
                     person("jose", "JOSÉ RAMÍREZ", false),
                     person("maria", "Hna. María Torres", false),
                 ],
+                spotlights: vec![],
                 fault: None,
                 changes: Vec::new(),
             }),
@@ -361,6 +367,7 @@ impl MockSystem {
             scene: world.scene.clone(),
             on_tv: world.on_tv(),
             participants: world.participants.clone(),
+            spotlighted: world.spotlights.clone(),
             fault: world.fault,
         }
     }
@@ -401,8 +408,11 @@ impl MockSystem {
             SimulatorChange::Camera { id, on } => {
                 if let Some(participant) = world.participants.iter_mut().find(|participant| participant.id == id) {
                     participant.video_on = on;
-                    // Zoom drops the spotlight of someone who turns the camera off.
-                    participant.spotlighted &= on;
+                    // The simulated Zoom drops the spotlight of someone who turns the camera off.
+                    // Whether the real one does is still unknown.
+                    if !on {
+                        world.spotlights.retain(|spotlighted| *spotlighted != id);
+                    }
                 }
             }
             SimulatorChange::Fault { fault } => world.fault = fault,
@@ -436,7 +446,7 @@ impl MockSystem {
 
     #[cfg(test)]
     pub fn spotlighted(&self) -> Vec<String> {
-        self.world().participants.iter().filter(|person| person.spotlighted).map(|person| person.id.clone()).collect()
+        self.world().spotlights.clone()
     }
 
     #[cfg(test)]
@@ -512,20 +522,74 @@ impl World {
         }
     }
 
-    fn set_spotlight(&mut self, id: &str, replace: bool) -> Result<()> {
-        self.meeting()?;
-        let person = self
-            .participants
-            .iter()
-            .find(|person| person.id == id)
-            .ok_or_else(|| PlatformError::ParticipantNotFound(id.into()))?;
-        if !person.video_on {
-            return Err(PlatformError::CameraOff(person.name.clone()));
+    /// The menu that Zoom shows for a person, with the texts of the readings in `docs/diagnostico/`.
+    /// "Quitar" is in it, as in the real one, and it takes the person out of the meeting.
+    fn menu_of(&self, person: &Participant) -> Node {
+        let mut options = vec!["Anclar en la primera pantalla", "Anclar en la segunda pantalla"];
+        if self.spotlights.contains(&person.id) {
+            options.push("Quitar destacado");
+        } else if person.video_on && self.spotlights.is_empty() {
+            options.push("Destacar para todos");
+        } else if person.video_on {
+            options.extend(["Añadir destacado", "Reemplazar destacado"]);
         }
-        for person in &mut self.participants {
-            person.spotlighted = person.id == id || (person.spotlighted && !replace);
+        if !person.me {
+            options.extend(["Hacer anfitrión", "Poner en la sala de espera", "Quitar"]);
+        }
+        options.push("Cambiar nombre");
+        let item = |name: &str| Node { kind: Kind::MenuItem, name: name.into(), enabled: true, children: vec![] };
+        Node {
+            kind: Kind::Other,
+            name: String::new(),
+            enabled: true,
+            children: options.into_iter().map(item).collect(),
+        }
+    }
+
+    /// What Zoom does when an option of the menu of `id` is chosen.
+    fn choose(&mut self, id: &str, option: &str) -> Result<()> {
+        match option {
+            "Destacar para todos" | "Reemplazar destacado" => self.spotlights = vec![id.into()],
+            "Añadir destacado" => self.spotlights.push(id.into()),
+            "Quitar destacado" => self.spotlights.retain(|spotlighted| spotlighted != id),
+            "Quitar" => {
+                self.participants.retain(|person| person.id != id);
+                self.spotlights.retain(|spotlighted| spotlighted != id);
+            }
+            _ => return Err(PlatformError::Other(format!("El Zoom simulado no sabe hacer «{option}»."))),
         }
         Ok(())
+    }
+
+    fn participant(&self, id: &str) -> Result<Participant> {
+        self.meeting()?;
+        let person = self.participants.iter().find(|person| person.id == id);
+        person.cloned().ok_or_else(|| PlatformError::ParticipantNotFound(id.into()))
+    }
+}
+
+impl MockSystem {
+    /// The same checks as the real one before using a menu: the panel is where it may be used, and
+    /// there is no doubt about the person.
+    async fn person_to_act_on(&self, config: &Config, id: &str) -> Result<Participant> {
+        self.world().meeting()?;
+        zoom_panel::locate(self, self, config, false).await?;
+        let people = self.world().participants.clone();
+        zoom_panel::person_to_act_on(people, id)
+    }
+
+    async fn act_on(&self, config: &Config, id: &str, action: MenuAction, what: &'static str) -> Result<()> {
+        let person = self.person_to_act_on(config, id).await?;
+        let texts = &config.zoom;
+        self.change(what, vec![], |world| {
+            let person = world.participant(&person.id)?;
+            let menu = world.menu_of(&person);
+            match zoom_menu::choose(&menu, action, texts, &person)? {
+                Some(option) => world.choose(&person.id, &option),
+                None => Ok(()),
+            }
+        })
+        .await
     }
 }
 
@@ -716,6 +780,24 @@ impl WindowManager for MockSystem {
         })
         .await
     }
+
+    async fn owned_by(&self, owner: &WindowRef, class_name: &str) -> Result<Vec<WindowRef>> {
+        Ok(self.world().desk.owned_by(owner.id, class_name))
+    }
+
+    async fn close_menu(
+        &self,
+        menu: &WindowRef,
+        owner: &WindowRef,
+        class_name: &str,
+        guard: &TimerGuard,
+    ) -> Result<()> {
+        let touched = self.placement(menu).await.ok().map(|placement| placement.display);
+        self.change("close_menu", touched.into_iter().collect(), |world| {
+            desk::close_menu(&mut world.desk, guard, menu, owner, class_name)
+        })
+        .await
+    }
 }
 
 /// There is always an update. "Installing" it changes nothing.
@@ -750,22 +832,26 @@ impl ZoomController for MockSystem {
         Ok(world.participants.clone())
     }
 
-    async fn spotlight(&self, id: &str) -> Result<()> {
-        self.change("spotlight", vec![], |world| world.set_spotlight(id, true)).await
+    async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool> {
+        let person = self.person_to_act_on(config, id).await?;
+        let (person, menu) = {
+            let world = self.world();
+            let person = world.participant(&person.id)?;
+            let menu = world.menu_of(&person);
+            (person, menu)
+        };
+        zoom_menu::spotlighted(&menu, &config.zoom, &person)
     }
 
-    async fn add_spotlight(&self, id: &str) -> Result<()> {
-        self.change("add_spotlight", vec![], |world| world.set_spotlight(id, false)).await
+    async fn spotlight(&self, config: &Config, id: &str) -> Result<()> {
+        self.act_on(config, id, MenuAction::Spotlight, "spotlight").await
     }
 
-    async fn remove_spotlight(&self, id: &str) -> Result<()> {
-        self.change("remove_spotlight", vec![], |world| {
-            world.meeting()?;
-            if let Some(person) = world.participants.iter_mut().find(|person| person.id == id) {
-                person.spotlighted = false;
-            }
-            Ok(())
-        })
-        .await
+    async fn add_spotlight(&self, config: &Config, id: &str) -> Result<()> {
+        self.act_on(config, id, MenuAction::AddSpotlight, "add_spotlight").await
+    }
+
+    async fn remove_spotlight(&self, config: &Config, id: &str) -> Result<()> {
+        self.act_on(config, id, MenuAction::RemoveSpotlight, "remove_spotlight").await
     }
 }

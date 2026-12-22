@@ -66,7 +66,7 @@
               checked={person.videoOn}
               onchange={(event) => app.simulate({ kind: "camera", id: person.id, on: event.currentTarget.checked })}
             />
-            {person.name}{person.spotlighted ? " (destacado)" : ""}
+            {person.name}{simulator.spotlighted.includes(person.id) ? " (destacado)" : ""}
           </label>
         {/each}
       </div>

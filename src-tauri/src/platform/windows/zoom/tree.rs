@@ -1,5 +1,6 @@
-//! Turns the participants panel, as UI Automation sees it, into a `Node` tree. Everything is asked
-//! for in one call and then read from the copy that Windows returns, so a big list stays quick.
+//! Turns the participants panel or a menu of Zoom, as UI Automation sees it, into a `Node` tree.
+//! Everything is asked for in one call and then read from the copy that Windows returns, so a big
+//! list stays quick.
 
 use uiautomation::core::UIElement;
 use uiautomation::types::{ControlType, ElementMode, Handle, TreeScope, UIProperty};
@@ -16,7 +17,8 @@ fn failed(error: uiautomation::Error) -> PlatformError {
     PlatformError::Other(format!("No se pudo leer el panel de participantes de Zoom: {error}"))
 }
 
-/// The panel whose window is `window`, with the same view that `scripts/diagnostico.ps1` reads.
+/// The panel or menu whose window is `window`, with the same view that `scripts/diagnostico.ps1`
+/// reads.
 pub fn read(automation: &UIAutomation, window: u64) -> Result<Node> {
     let request = automation.create_cache_request().map_err(failed)?;
     for property in [UIProperty::Name, UIProperty::ControlType, UIProperty::IsEnabled] {
@@ -43,6 +45,7 @@ fn convert(element: &UIElement, depth: usize, count: &mut usize) -> Result<Node>
         ControlType::Text => Kind::Text,
         ControlType::Button => Kind::Button,
         ControlType::SplitButton => Kind::SplitButton,
+        ControlType::MenuItem => Kind::MenuItem,
         _ => Kind::Other,
     };
     // Windows gives no list at all for an element without children.

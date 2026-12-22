@@ -210,6 +210,20 @@ impl Desk {
         }
     }
 
+    /// Visible windows of this class whose owner is `owner`, like a menu of Zoom.
+    // Only the real Zoom uses menus. Elsewhere it is still built, to be tested.
+    #[cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
+    pub fn owned_by(&self, owner: u64, class_name: &str) -> Vec<WindowRef> {
+        let class_name = class_name.trim();
+        if class_name.is_empty() {
+            return vec![];
+        }
+        let found = self.windows.iter().filter(|window| {
+            window.owner == owner && !window.minimized && window.class_name.eq_ignore_ascii_case(class_name)
+        });
+        found.map(WindowRef::from).collect()
+    }
+
     pub fn find_all(&self, pattern: &WindowPattern) -> Vec<WindowRef> {
         let found = self.windows.iter().filter(|window| !window.own && pattern.matches(window, self));
         found.map(WindowRef::from).collect()
@@ -418,6 +432,30 @@ pub fn close_projector<H: Hands>(
         }
     }
     change(hands, guard, window, None, |hands| hands.close(window.id))
+}
+
+/// Closes a menu of Zoom without choosing anything. With any doubt it closes nothing.
+// Only the real Zoom uses menus. Elsewhere it is still built, to be tested.
+#[cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
+pub fn close_menu<H: Hands>(
+    hands: &mut H,
+    guard: &TimerGuard,
+    menu: &WindowRef,
+    owner: &WindowRef,
+    class_name: &str,
+) -> Result<()> {
+    {
+        let desk = hands.look()?;
+        // Already closed, by Zoom or by hand.
+        let Ok(open) = desk.window(menu) else { return Ok(()) };
+        if !desk.owned_by(owner.id, class_name).iter().any(|found| found.id == open.id) {
+            return Err(PlatformError::Other(
+                "La ventana que la app iba a cerrar ya no parece el menú de Zoom, y no la cierra. Cierra el menú con Esc."
+                    .into(),
+            ));
+        }
+    }
+    change(hands, guard, menu, None, |hands| hands.close(menu.id))
 }
 
 /// Moves a window to a screen, maximized and on top.

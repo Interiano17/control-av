@@ -307,9 +307,31 @@ pub struct ZoomConfig {
     pub video_off: String,
     /// Button of the row that only appears while the camera is on.
     pub stop_video: String,
+    /// Options of the menu of a participant. Chosen only by their exact text: "Quitar", which is
+    /// only part of one of them, takes the person out of the meeting.
     pub spotlight: String,
+    /// What the menu offers instead of `spotlight` when somebody is already spotlighted.
+    pub replace_spotlight: String,
     pub add_spotlight: String,
     pub remove_spotlight: String,
+    /// Class of the window of that menu. Its owner is the participants panel.
+    pub menu_class: String,
+    /// How to close that menu without choosing anything.
+    pub menu_close: MenuClose,
+}
+
+/// Ways of closing the menu of a participant without choosing anything. Which ones Zoom accepts is
+/// tested with `scripts/prueba-invoke-zoom.ps1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MenuClose {
+    /// "Invoke" on the button that opened it, as clicking it again.
+    Invoke,
+    /// "Collapse" on that button. No button of the readings offered it.
+    Collapse,
+    /// Asks the window of the menu to close, as the app does with the projector.
+    #[default]
+    CloseWindow,
 }
 
 impl Default for ZoomConfig {
@@ -322,8 +344,11 @@ impl Default for ZoomConfig {
             video_off: "Vídeo desactivado".into(),
             stop_video: "Detener vídeo".into(),
             spotlight: "Destacar para todos".into(),
+            replace_spotlight: "Reemplazar destacado".into(),
             add_spotlight: "Añadir destacado".into(),
             remove_spotlight: "Quitar destacado".into(),
+            menu_class: "WCN_ModelessWnd".into(),
+            menu_close: MenuClose::default(),
         }
     }
 }
@@ -337,6 +362,17 @@ impl ZoomConfig {
             (self.video_on.trim(), "texto de Zoom: cámara encendida"),
             (self.video_off.trim(), "texto de Zoom: cámara apagada"),
             (self.stop_video.trim(), "texto de Zoom: botón para detener el vídeo"),
+        ]
+    }
+
+    /// What is needed to spotlight through the menu of each participant.
+    pub fn menu_texts(&self) -> [(&str, &'static str); 5] {
+        [
+            (self.spotlight.trim(), "texto de Zoom: destacar"),
+            (self.replace_spotlight.trim(), "texto de Zoom: reemplazar destacado"),
+            (self.add_spotlight.trim(), "texto de Zoom: añadir destacado"),
+            (self.remove_spotlight.trim(), "texto de Zoom: quitar destacado"),
+            (self.menu_class.trim(), "clase de la ventana del menú de Zoom"),
         ]
     }
 }
@@ -484,7 +520,8 @@ impl Config {
     pub fn missing(&self, zoom: ZoomUse) -> Vec<&'static str> {
         let windows = &self.windows;
         let for_zoom = |empty: bool| empty && zoom != ZoomUse::ByHand;
-        let for_assignments = |empty: bool| empty && zoom == ZoomUse::Controls;
+        // Spotlights and assignments need the app to control Zoom.
+        let for_control = |empty: bool| empty && zoom == ZoomUse::Controls;
         let for_timer = |empty: bool| empty && !self.timer.absent;
         let monitors = &self.displays.monitors;
         [
@@ -496,8 +533,7 @@ impl Config {
             (self.obs.webcam_scene.trim().is_empty(), "escena de la cámara en OBS"),
             (self.obs.sources.get(TvSource::JwLibrary).is_empty(), TvSource::JwLibrary.label()),
             (self.obs.sources.get(TvSource::Speaker).is_empty(), TvSource::Speaker.label()),
-            // Assignments need the app to control Zoom.
-            (for_assignments(self.obs.sources.get(TvSource::Assignment).is_empty()), TvSource::Assignment.label()),
+            (for_control(self.obs.sources.get(TvSource::Assignment).is_empty()), TvSource::Assignment.label()),
             (!windows.knows_the_projector(), "cómo reconocer el proyector de OBS (programa y título)"),
             (windows.zoom_main.is_empty(), WindowRole::ZoomMain.label()),
             (windows.zoom_second.is_empty(), WindowRole::ZoomSecond.label()),
@@ -508,6 +544,7 @@ impl Config {
         ]
         .into_iter()
         .chain(self.zoom.reading_texts().map(|(text, label)| (for_zoom(text.is_empty()), label)))
+        .chain(self.zoom.menu_texts().map(|(text, label)| (for_control(text.is_empty()), label)))
         .filter_map(|(empty, label)| empty.then_some(label))
         .collect()
     }
@@ -741,6 +778,31 @@ mod tests {
         texts.zoom.video_on.clear();
         assert_eq!(texts.missing(ZoomUse::Reads), ["texto de Zoom: cámara encendida"]);
         assert!(texts.missing(ZoomUse::ByHand).is_empty());
+        let mut menu = Config::simulated();
+        menu.zoom.replace_spotlight = " ".into();
+        menu.zoom.menu_class.clear();
+        assert_eq!(
+            menu.missing(ZoomUse::Controls),
+            ["texto de Zoom: reemplazar destacado", "clase de la ventana del menú de Zoom"]
+        );
+        assert!(menu.missing(ZoomUse::Reads).is_empty(), "only needed to spotlight");
+    }
+
+    #[test]
+    fn an_older_file_gets_the_texts_of_the_menu() {
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        let zoom = saved["zoom"].as_object_mut().unwrap();
+        for key in ["replaceSpotlight", "menuClass", "menuClose"] {
+            zoom.remove(key);
+        }
+        let defaults = serde_json::to_value(Config::default()).unwrap();
+        fill_missing(&mut saved, &defaults);
+        let config: Config = serde_json::from_value(saved).unwrap();
+        assert_eq!(config.zoom.replace_spotlight, "Reemplazar destacado");
+        assert_eq!(
+            (config.zoom.menu_class.as_str(), config.zoom.menu_close),
+            ("WCN_ModelessWnd", MenuClose::CloseWindow)
+        );
     }
 
     #[test]

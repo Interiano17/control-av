@@ -2,6 +2,7 @@
 //! volunteer asks for it, nothing is going on, and Zoom is not in a meeting.
 
 use super::*;
+use crate::platform::Source;
 
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(15 * 60);
@@ -67,16 +68,10 @@ impl Inner {
 }
 
 impl Engine {
-    /// The simulated Zoom is always in a meeting. Published builds that still use it must not
-    /// listen to it, or they could never be updated.
-    pub fn ignoring_meeting(mut self) -> Self {
-        self.ignore_meeting = true;
-        self
-    }
-
-    /// Not knowing counts as being in a meeting.
+    /// Not knowing counts as being in a meeting. The simulated Zoom is always in a meeting, and
+    /// published builds that still use it could never be updated, so only a real one counts.
     async fn meeting_block(&self) -> Option<String> {
-        if self.ignore_meeting {
+        if self.platform.sources.zoom == Source::Simulated {
             return None;
         }
         let unknown = || Some("No se pudo comprobar si Zoom está en una reunión.".into());

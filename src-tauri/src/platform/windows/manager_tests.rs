@@ -33,25 +33,45 @@ extern "system" fn behave(window: HWND, message: u32, wparam: WPARAM, lparam: LP
     LRESULT(0)
 }
 
+/// A menu closes itself and nothing else: its thread belongs to the window that owns it.
+extern "system" fn behave_as_menu(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_CLOSE {
+        // SAFETY: the window receiving this is the one destroyed, on its own thread.
+        drop(unsafe { DestroyWindow(window) });
+        return LRESULT(0);
+    }
+    // SAFETY: the same values that Windows sent.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// A window that this one owns.
+#[derive(Clone, Copy, PartialEq)]
+enum Owned {
+    Nothing,
+    /// Hidden, like the toolbar of Zoom.
+    Toolbar,
+    /// Visible and always on top, like the menu of a participant in Zoom.
+    Menu,
+}
+
 /// A window with its own thread, like the one of another program.
 struct TestWindow(WindowRef);
 
 impl TestWindow {
     fn open(title: &str, topmost: bool) -> Self {
-        Self::open_with(title, topmost, false)
+        Self::open_with(title, topmost, Owned::Nothing)
     }
 
-    /// `toolbar` is a hidden window that this one owns, like the one of Zoom.
-    fn open_with(title: &str, topmost: bool, toolbar: bool) -> Self {
-        Self::open_at(title, topmost, toolbar, None)
+    fn open_with(title: &str, topmost: bool, owned: Owned) -> Self {
+        Self::open_at(title, topmost, owned, None)
     }
 
     /// Without borders and exactly on this area, like a full screen projector of OBS.
     fn open_projector(title: &str, area: Area) -> Self {
-        Self::open_at(title, true, false, Some(area))
+        Self::open_at(title, true, Owned::Nothing, Some(area))
     }
 
-    fn open_at(title: &str, topmost: bool, toolbar: bool, filling: Option<Area>) -> Self {
+    fn open_at(title: &str, topmost: bool, owned: Owned, filling: Option<Area>) -> Self {
         let (send, receive) = mpsc::channel();
         let name = title.to_string();
         thread::spawn(move || {
@@ -80,7 +100,7 @@ impl TestWindow {
                     None,
                     None,
                 );
-                if let (true, Ok(owner)) = (toolbar, &window) {
+                if let (Owned::Toolbar, Ok(owner)) = (owned, &window) {
                     let class = w!("ControlAvToolbar");
                     RegisterClassW(&WNDCLASSW {
                         lpfnWndProc: Some(behave),
@@ -89,6 +109,30 @@ impl TestWindow {
                     });
                     let none = WINDOW_EX_STYLE(0);
                     CreateWindowExW(none, class, None, WS_POPUP, 0, 0, 0, 0, Some(*owner), None, None, None).unwrap();
+                }
+                if let (Owned::Menu, Ok(owner)) = (owned, &window) {
+                    let class = w!("ControlAvMenu");
+                    RegisterClassW(&WNDCLASSW {
+                        lpfnWndProc: Some(behave_as_menu),
+                        lpszClassName: class,
+                        ..Default::default()
+                    });
+                    let style = WS_POPUP | WS_VISIBLE;
+                    CreateWindowExW(
+                        WS_EX_TOPMOST,
+                        class,
+                        None,
+                        style,
+                        200,
+                        200,
+                        250,
+                        300,
+                        Some(*owner),
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap();
                 }
                 send.send(window.map(id)).unwrap();
                 let mut message = MSG::default();
@@ -182,7 +226,7 @@ async fn a_window_is_found_with_all_its_details() {
 async fn the_second_of_two_equal_windows_is_renamed() {
     let _desktop = DESKTOP.lock().await;
     let title = "Reunión de prueba";
-    let (main, second) = (TestWindow::open_with(title, false, true), TestWindow::open(title, false));
+    let (main, second) = (TestWindow::open_with(title, false, Owned::Toolbar), TestWindow::open(title, false));
     let manager = manager();
     let pattern = |expected| WindowPattern {
         class_name: "ControlAvTest".into(),
@@ -228,6 +272,28 @@ async fn only_a_projector_that_fills_the_screen_of_the_tvs_is_closed() {
 
     manager.close_projector(&projector.0, &pattern, &target, &no_timer()).await.unwrap();
     assert!(soon(async || manager.find_all(&pattern).await.unwrap() == [normal.0.clone()]).await);
+}
+
+#[tokio::test]
+async fn a_menu_is_closed_only_if_it_still_belongs_to_its_owner() {
+    let _desktop = DESKTOP.lock().await;
+    let (panel, other) =
+        (TestWindow::open_with("Participantes (2)", false, Owned::Menu), TestWindow::open("Otra", false));
+    let manager = manager();
+    let class = "ControlAvMenu";
+    let menus = manager.owned_by(&panel.0, class).await.unwrap();
+    let [menu] = menus.as_slice() else { panic!("one menu: {menus:?}") };
+    assert!(manager.owned_by(&other.0, class).await.unwrap().is_empty());
+    assert!(manager.owned_by(&panel.0, "Otra").await.unwrap().is_empty());
+    assert!(manager.close_menu(menu, &other.0, class, &no_timer()).await.is_err(), "another owner");
+    assert!(manager.close_menu(&panel.0, &panel.0, class, &no_timer()).await.is_err(), "never the panel itself");
+
+    manager.close_menu(menu, &panel.0, class, &no_timer()).await.unwrap();
+    assert!(soon(async || manager.owned_by(&panel.0, class).await.unwrap().is_empty()).await);
+    let still = WindowPattern { title: "Participantes (2)".into(), ..Default::default() };
+    assert_eq!(manager.find(&still).await.unwrap(), Some(panel.0.clone()), "the panel stays");
+    // Closed already: nothing to do.
+    manager.close_menu(menu, &panel.0, class, &no_timer()).await.unwrap();
 }
 
 #[tokio::test]

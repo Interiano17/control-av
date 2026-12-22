@@ -163,7 +163,6 @@ mod tests {
                 me: false,
                 video_on: *video_on,
                 doubt: None,
-                spotlighted: false,
             })
             .collect()
     }

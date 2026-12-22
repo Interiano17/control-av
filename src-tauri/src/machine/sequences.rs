@@ -10,6 +10,7 @@ use super::state::Action;
 use crate::config::{Config, TimingConfig, TvSource, WindowRole};
 use crate::names::Candidate;
 use crate::platform::timer_guard::TimerGuard;
+use crate::platform::zoom_panel::usable;
 use crate::platform::{Display, Participant, Platform, PlatformError, Result, WindowRef, ZoomController};
 
 const VERIFY_INTERVAL: Duration = Duration::from_millis(150);
@@ -136,18 +137,18 @@ impl Step {
             }
             Step::SpotlightOwn => {
                 let own = usable(context.own().await?)?;
-                context.zoom()?.spotlight(&own.id).await
+                context.zoom()?.spotlight(&context.config, &own.id).await
             }
             Step::UnspotlightOwn => {
                 let own = context.own().await?;
                 context.unspotlight(|person| person.id == own.id).await
             }
             Step::SpotlightAssignee(index) => {
-                let person = context.assignee(index)?;
+                let (person, zoom, config) = (context.assignee(index)?, context.zoom()?, &context.config);
                 if index == 0 {
-                    context.zoom()?.spotlight(&person.id).await
+                    zoom.spotlight(config, &person.id).await
                 } else {
-                    context.zoom()?.add_spotlight(&person.id).await
+                    zoom.add_spotlight(config, &person.id).await
                 }
             }
             Step::UnspotlightAssignees => context.unspotlight(|person| context.is_assignee(person)).await,
@@ -168,27 +169,29 @@ impl Step {
             Step::ShowOnTv(source) => context.shown_on_tv(source).await,
             Step::ImageScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.image_scene),
             Step::WebcamScene => Ok(context.platform.obs.current_scene().await? == context.config.obs.webcam_scene),
-            Step::SpotlightOwn => Ok(context.own().await?.spotlighted),
-            Step::UnspotlightOwn => Ok(!context.own().await?.spotlighted),
+            Step::SpotlightOwn => {
+                let own = context.own().await?;
+                context.zoom()?.spotlighted(&context.config, &own.id).await
+            }
+            Step::UnspotlightOwn => {
+                let own = context.own().await?;
+                context.none_spotlighted(|person| person.id == own.id).await
+            }
             Step::SpotlightAssignee(index) => {
                 // With two people, the first one must still be there after adding the second.
-                let people = context.zoom()?.participants(&context.config).await?;
-                Ok(context.assignees[..=index]
-                    .iter()
-                    .all(|wanted| people.iter().any(|person| person.id == wanted.id && person.spotlighted)))
+                for wanted in &context.assignees[..=index] {
+                    if !context.zoom()?.spotlighted(&context.config, &wanted.id).await? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
-            Step::UnspotlightAssignees => {
-                let people = context.zoom()?.participants(&context.config).await?;
-                Ok(!people.iter().any(|person| person.spotlighted && context.is_assignee(person)))
-            }
+            Step::UnspotlightAssignees => context.none_spotlighted(|person| context.is_assignee(person)).await,
             Step::UnspotlightAll => {
                 if !context.zoom()?.in_meeting(&context.config).await? {
                     return Ok(true);
                 }
-                let people = context.zoom()?.participants(&context.config).await?;
-                Ok(!people
-                    .iter()
-                    .any(|person| person.spotlighted && (context.is_assignee(person) || context.is_own(person))))
+                context.none_spotlighted(|person| context.is_assignee(person) || context.is_own(person)).await
             }
             Step::CloseProjector => Ok(context.projectors().await?.1.on_tv.is_empty()),
             Step::RaiseJwMedia => context.on_top_of_tv(WindowRole::JwMedia).await,
@@ -426,15 +429,32 @@ impl Context {
         own_participant(&self.platform, &self.config).await
     }
 
-    /// Removes the spotlights that are still on. Ones already removed by hand are fine.
+    /// The people in the meeting that this is about. Someone who already left has no spotlight.
+    async fn present(&self, belongs: impl Fn(&Participant) -> bool) -> Result<Vec<Participant>> {
+        let people = self.zoom()?.participants(&self.config).await?;
+        Ok(people.into_iter().filter(|person| belongs(person)).collect())
+    }
+
+    /// Removes the spotlights that are still on. Ones already removed by hand are fine. The list does
+    /// not say who is spotlighted, so each menu is asked.
     async fn unspotlight(&self, belongs: impl Fn(&Participant) -> bool) -> Result<()> {
         let zoom = self.zoom()?;
-        for person in zoom.participants(&self.config).await? {
-            if person.spotlighted && belongs(&person) {
-                zoom.remove_spotlight(&person.id).await?;
+        for person in self.present(belongs).await? {
+            if zoom.spotlighted(&self.config, &person.id).await? {
+                zoom.remove_spotlight(&self.config, &person.id).await?;
             }
         }
         Ok(())
+    }
+
+    async fn none_spotlighted(&self, belongs: impl Fn(&Participant) -> bool) -> Result<bool> {
+        let zoom = self.zoom()?;
+        for person in self.present(belongs).await? {
+            if zoom.spotlighted(&self.config, &person.id).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -453,14 +473,6 @@ pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Par
             "No se encontró a esta laptop en el panel de participantes de Zoom (la fila marcada «{}»).",
             config.zoom.me_marker.trim()
         ))),
-    }
-}
-
-/// Someone the app may act on: Zoom left no doubt about who it is or about the camera.
-pub fn usable(person: Participant) -> Result<Participant> {
-    match &person.doubt {
-        Some(doubt) => Err(other(format!("La app no puede usar a {} en Zoom. {doubt}", person.name))),
-        None => Ok(person),
     }
 }
 
