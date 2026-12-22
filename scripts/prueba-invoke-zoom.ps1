@@ -14,7 +14,8 @@
          la ventana del menú que se cierre.
       5. Al final, si quieres, quita el destacado para dejar la reunión como estaba.
 
-    Antes de cada cosa que cambia algo en Zoom, el script pregunta. Solo elige opciones del menú con uno
+    Antes de cada cosa que cambia algo en Zoom, el script pregunta. Con un menú abierto nunca pregunta
+    nada: el menú se queda con el foco, y hacer clic en esta ventana para responder lo cerraría. Solo elige opciones del menú con uno
     de estos textos exactos: "Destacar para todos", "Reemplazar destacado" y "Quitar destacado". Nunca
     elige otra; por ejemplo, "Quitar" sacaría a la persona de la reunión.
 
@@ -328,8 +329,14 @@ function Add-Result([string]$Text) {
     Write-Log "RESULTADO: $Text" Cyan
 }
 
+# Never called with a menu open: the menu has the focus, and clicking here to answer would close it.
+function Read-Answer([string]$Question) {
+    Write-Host '(Si no puedes escribir, haz clic en esta ventana: ahora no hay ningún menú abierto.)' -ForegroundColor DarkGray
+    return Read-Host $Question
+}
+
 function Confirm-Step([string]$Question) {
-    $answer = Read-Host "$Question (S/N)"
+    $answer = Read-Answer "$Question (S/N)"
     $yes = $answer -match '^\s*[sS]'
     Write-Log "Pregunta: $Question Respuesta: $(if ($yes) { 'sí' } else { 'no' })."
     return $yes
@@ -520,7 +527,7 @@ function Close-Menu([IntPtr]$Panel, [IntPtr]$Menu, [string]$Name) {
         $null = Test-Closing $Panel $Menu $Name $way
     }
     if (@(Find-Menu $Panel).Count -gt 0) {
-        $null = Read-Host 'El menú sigue abierto. Ciérralo a mano (Esc o un clic fuera) y presiona Enter'
+        $null = Read-Host 'El menú sigue abierto. Ciérralo con Esc, haz clic en esta ventana y presiona Enter'
     }
 }
 
@@ -531,8 +538,9 @@ Write-Host 'Prueba de Invoke en el menú de un participante de Zoom.' -Foregroun
 Write-Host "Registro: $logFile"
 Write-Host ''
 Write-Host 'Antes de empezar: reunión de prueba abierta, panel de participantes separado y sin menús abiertos,'
-Write-Host 'y la persona que vas a destacar con la cámara encendida. No muevas el ratón mientras corre: así'
-Write-Host 'se sabe si fue Zoom quien lo movió.'
+Write-Host 'y la persona que vas a destacar con la cámara encendida. No muevas el ratón mientras el script'
+Write-Host 'trabaja: así se sabe si fue Zoom quien lo movió. Cuando pregunte algo, haz clic en esta ventana si'
+Write-Host 'no puedes escribir; en ese momento nunca hay un menú abierto.'
 Write-Host ''
 
 Write-Log "Inicio de la prueba. Textos: «$TextoMenu», «$Destacar», «$Reemplazar», «$QuitarDestacado»."
@@ -556,7 +564,7 @@ try {
     }
 
     if (-not $Participante) {
-        $answer = Read-Host '¿A quién destacas? Escribe su número'
+        $answer = Read-Answer '¿A quién destacas? Escribe su número'
         $index = 0
         if (-not [int]::TryParse($answer.Trim(), [ref]$index) -or $index -lt 1 -or $index -gt $rows.Count) {
             Write-Log "«$answer» no es un número de la lista." Red
@@ -566,8 +574,14 @@ try {
     }
     Write-Log "Persona elegida: «$Participante»."
 
-    # 1. Open the menu.
-    if (-not (Confirm-Step "¿Abrir con Invoke el menú de «$Participante»? (todavía no elige nada)")) { return }
+    # 1. Open the menu. Everything is asked first: once it is open, the menu has the focus.
+    Write-Host ''
+    Write-Host "Ahora se abre el menú de «$Participante» y, sin preguntar más, se elige una de estas opciones:"
+    Write-Host "  - «$Destacar», si nadie está destacado;"
+    Write-Host "  - «$Reemplazar», si ya hay alguien destacado: a esa persona se le quita el destacado;"
+    Write-Host "  - «$QuitarDestacado», si «$Participante» ya está destacado."
+    Write-Host 'Si el menú no ofrece ninguna, se cierra sin elegir nada.'
+    if (-not (Confirm-Step "¿Abrir con Invoke el menú de «$Participante» y elegir la opción que toque?")) { return }
     $menu = Open-Menu $panel $Participante 'paso 1'
     if ($menu -eq [IntPtr]::Zero) {
         Add-Result 'Invoke en «Más opciones para…» NO abre el menú.'
@@ -600,17 +614,14 @@ try {
         Close-Menu $panel $menu $Participante
         return
     }
-    if (-not (Confirm-Step "¿Elegir «$choice» para «$Participante» con Invoke?")) {
-        Close-Menu $panel $menu $Participante
-        return
-    }
+    Write-Log "Se elige «$choice» para «$Participante» con Invoke."
     if (-not (Select-Option $panel $menu $choice)) {
         Close-Menu $panel $menu $Participante
         return
     }
     $spotlighted = $choice -cne $QuitarDestacado
     Write-Host ''
-    $seen = Read-Host '¿Se ve el cambio en Zoom? (S/N)'
+    $seen = Read-Answer '¿Se ve el cambio en Zoom? (S/N)'
     Add-Result ("Invoke en «$choice»: " + $(if ($seen -match '^\s*[sS]') { 'Zoom hizo el cambio.' } else { 'NO se vio el cambio en Zoom.' }))
     if (@(Find-Menu $panel).Count -gt 0) {
         Write-Log 'El menú sigue abierto después de elegir. Se prueba cómo cerrarlo.' Yellow
@@ -646,7 +657,7 @@ try {
         }
         $first = $false
         if (-not (Test-Closing $panel $menu $Participante $way)) {
-            $null = Read-Host 'El menú sigue abierto. Ciérralo a mano (Esc o un clic fuera) y presiona Enter'
+            $null = Read-Host 'El menú sigue abierto. Ciérralo con Esc, haz clic en esta ventana y presiona Enter'
         }
     }
 
@@ -655,7 +666,7 @@ try {
         Start-Sleep -Milliseconds 500
         $menu = Open-Menu $panel $Participante 'paso 5'
         if ($menu -ne [IntPtr]::Zero -and (Select-Option $panel $menu $QuitarDestacado)) {
-            $seen = Read-Host '¿Se quitó el destacado en Zoom? (S/N)'
+            $seen = Read-Answer '¿Se quitó el destacado en Zoom? (S/N)'
             Add-Result ("Invoke en «$QuitarDestacado»: " + $(if ($seen -match '^\s*[sS]') { 'Zoom hizo el cambio.' } else { 'NO se vio el cambio en Zoom.' }))
             if (@(Find-Menu $panel).Count -gt 0) { Close-Menu $panel (Find-Menu $panel)[0] $Participante }
         } elseif ($menu -ne [IntPtr]::Zero) {
