@@ -1,0 +1,258 @@
+# Pruebas en la laptop propia (Windows 10)
+
+Con esto quedan probadas en tu laptop las fases 3 y 4: ventanas, teclas rápidas, renombre de la segunda ventana de Zoom, teles con el proyector, lectura de Zoom y destacar desde la app. También se resuelven varios pendientes de la especificación. Lo que solo se puede ver en la congregación (4 pantallas, el timer, el extensor HDMI, muchos participantes y los nombres reales de las escenas) queda para la Fase 5.
+
+Marca cada punto con ✅ si salió como dice o con ❌ si no, y anota lo que viste. Cuando algo falle, copia el mensaje exacto de la app y las últimas líneas de **Lo que ha hecho la app**.
+
+Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
+
+---
+
+## 0. Antes de empezar
+
+### 0.1 La versión de pruebas
+- [ ] Haz push de lo que esté pendiente en `main`.
+- [ ] En GitHub, **Actions → CI**: espera a que ese commit termine en verde.
+- [ ] **Actions → Trial app → Run workflow**. Al terminar, descarga `control-av-pruebas` en **Artifacts** e instálala. Si ya tenías una versión de pruebas, la nueva se instala encima.
+- [ ] Al abrirla, arriba dice que es la versión de pruebas y que controla el equipo real.
+
+### 0.2 Lo que necesitas
+- La laptop con el **monitor externo conectado**. Para estas pruebas, ese monitor hace de "teles".
+- **Dos participantes más con cámara**, por ejemplo el teléfono y otro dispositivo. Para la asignación de dos personas hacen falta los dos.
+- OBS, JW Library y Zoom en su última versión, y Zoom en español.
+
+### 0.3 OBS
+- [ ] **Herramientas → Ajustes del servidor WebSocket**: activado, con su puerto y su contraseña.
+- [ ] **Configuración → General → Proyectores:**
+  - "Limitar un proyector de pantalla completa por pantalla": **encendida**.
+  - "Proyectores siempre en primer plano": **encendida**.
+  - "Ocultar el cursor sobre proyectores": **encendida**.
+  - "Guardar los proyectores al salir": **apagada**.
+- [ ] **Tres escenas:**
+  - **Escena del proyector** (la que se ve en las teles), con tres capturas de ventana, método "Moderno (WGC)":
+    - la ventana multimedia de JW Library;
+    - la segunda ventana de Zoom, buscada por el título **"Zoom Reunión - Teles"** con la opción de que el título debe coincidir;
+    - la ventana de Zoom de la asignación. Por ahora puede ser la misma segunda ventana; el punto 7.3 ayuda a decidir.
+  - **Escena con la imagen** (la que va a Zoom al mostrar una imagen): captura la ventana multimedia de JW Library.
+  - **Escena de la cámara**: la webcam.
+- [ ] La **cámara virtual de OBS** está iniciada.
+
+### 0.4 Zoom
+- [ ] Opción **"Usar monitores duales"** activada.
+- [ ] Una reunión de prueba con la laptop como **anfitrión** y la cámara virtual de OBS como cámara.
+- [ ] Entran el teléfono y el otro dispositivo, con la cámara encendida.
+- [ ] El **panel de participantes separado** ("Separar"), en la **pantalla de la laptop**, lejos del borde con el monitor externo.
+- [ ] La **segunda ventana de Zoom** en el monitor externo.
+
+### 0.5 JW Library
+- [ ] Una playlist con 2 o 3 imágenes.
+- [ ] La **ventana multimedia** abierta en el monitor externo.
+
+---
+
+## 1. Configuración de la app
+
+Abre **Configuración**:
+- [ ] **Pantallas:** la laptop es la pantalla de la app y del equipo AV, y el monitor externo es la de las teles. Escribe que debe haber **2** pantallas.
+- [ ] **Timer:** marca **"Este equipo no tiene timer"**.
+- [ ] **OBS:** escribe la dirección, el puerto y la contraseña, y guarda. Vuelve a entrar y elige las tres escenas y las tres fuentes de la escena del proyector: la de JW Library, la del discursante y la de la asignación.
+- [ ] **Ventanas:** elige de la lista la ventana principal de Zoom, la segunda ventana, el panel de participantes y la ventana multimedia de JW Library.
+  - Anota el **título y la clase** de la ventana multimedia de JW Library; es un pendiente.
+  - En el panel, si el título trae el número ("Participantes (3)"), deja solo la parte que no cambia.
+- [ ] **Textos de Zoom:** déjalos como vienen. En "Cómo cerrar el menú sin elegir nada" debe decir **"Cerrar la ventana del menú"**.
+- [ ] **Teclas rápidas:** deja F1 a F4 por ahora.
+- [ ] Guarda, cierra la app y vuelve a abrirla: todo lo que elegiste sigue ahí.
+
+---
+
+## 2. Revisar sistema
+
+Con OBS, Zoom (en la reunión) y JW Library abiertos, pulsa **Revisar sistema**. Si el proyector no está abierto, primero pulsa **Abrir proyector**.
+
+- [ ] **Abrir proyector** lo abre en el **monitor externo**, no en la laptop. Así se comprueba que funciona con la pantalla interna al 125 %.
+- [ ] Todo sale en verde:
+  - Configuración, Pantallas, Timer ("Este equipo no tiene timer");
+  - OBS, Escenas de OBS, Fuentes del proyector, Proyector de OBS ("Abierto en las teles");
+  - Capturas de Zoom en OBS;
+  - Ventana principal de Zoom, Segunda ventana de Zoom, Ventana multimedia de JW Library;
+  - Reunión de Zoom, Panel de participantes, Nuestra cámara en Zoom;
+  - **Menú de Zoom:** "Se abre y se cierra. Nuestra cámara no está destacada".
+- [ ] Mientras revisa, en Zoom se abre y se cierra solo el menú de la fila de la laptop. **No se elige nada.**
+- [ ] El ratón no se mueve.
+
+Si algo sale en rojo, anota el texto exacto.
+
+---
+
+## 3. Renombre de la segunda ventana de Zoom
+
+- [ ] Al abrir la app, la segunda ventana pasa a llamarse **"Zoom Reunión - Teles"** (se ve en la barra de tareas al pasar el ratón), y el registro lo anota.
+- [ ] La **principal** conserva su título "Zoom Reunión".
+- [ ] En OBS, la fuente de la segunda ventana muestra la segunda ventana, y la de la asignación muestra la que elegiste.
+- [ ] **Con OBS ya abierto** (como en una reunión), cierra y vuelve a abrir la app. Cada captura de Zoom sigue mostrando su ventana. *Pendiente de la especificación.*
+- [ ] **Cierra OBS y vuelve a abrirlo.** Cada captura toma su ventana correcta, no las dos la misma.
+- [ ] **Desactiva y vuelve a activar "Usar monitores duales"** en Zoom, o sal de la reunión y vuelve a entrar. La app le vuelve a poner el título a la segunda ventana en unos 2 segundos, y lo anota.
+- [ ] Al **cerrar la app**, la segunda ventana se queda con su título "Zoom Reunión - Teles".
+
+---
+
+## 4. Probar ventanas (Fase 3)
+
+En el panel **Probar ventanas**, elige la ventana multimedia de JW Library en "Ventana que se prueba":
+- [ ] **Poner encima:** queda encima de las demás sin tomar el foco.
+- [ ] **Mover a las teles:** pasa al monitor externo.
+- [ ] **Regresar a su lugar:** vuelve exactamente a donde estaba.
+- [ ] "La app ve en las teles:" dice lo que hay de verdad en el monitor externo.
+- [ ] Repite con el Bloc de notas.
+- [ ] **Una ventana que no responde:** si tienes algún programa que se congele, la app dice que no responde y no hace nada después.
+
+---
+
+## 5. Probar Zoom (Fase 4, partes 3 y 4)
+
+El estado debe estar en "Todo normal". Si no, pulsa **Restaurar**.
+
+### 5.1 Leer
+- [ ] **Leer participantes** lista a los tres con su cámara (encendida o apagada), marca a la laptop y dice cuánto tardó.
+- [ ] El número coincide con el de "Participantes (N)" en Zoom.
+- [ ] Apaga la cámara del teléfono y vuelve a leer: el teléfono sale con la cámara apagada. Vuelve a encenderla.
+
+### 5.2 Actuar
+En "Persona que se prueba", elige el **teléfono**:
+- [ ] **¿Está destacado?** → "No está destacado, según su menú." El menú se abre y se cierra solo.
+- [ ] **Destacar** → Zoom destaca al teléfono, y la app dice "Está destacado, según su menú."
+- [ ] **¿Está destacado?** → "Está destacado".
+- [ ] Elige ahora **el otro dispositivo** → **Añadir destacado** → quedan **dos** destacados en Zoom.
+  - *Pendiente de la especificación:* abre a mano el menú de uno de los dos destacados y anota qué opciones de destacado ofrece.
+- [ ] **Quitar destacado** en el otro dispositivo, y luego en el teléfono → Zoom ya no destaca a nadie.
+- [ ] Elige a **la laptop** → **Destacar** → **Quitar destacado**. Es lo que hace el caso 1.
+- [ ] Con el teléfono destacado a mano en Zoom, elige a la laptop y pulsa **Destacar**: la laptop **reemplaza** al teléfono ("Reemplazar destacado").
+- [ ] En ninguna acción se movió el ratón, se tocó otra opción del menú ni se sacó a nadie de la reunión.
+- [ ] Si una acción dice que **no se comprobó a tiempo** aunque Zoom sí hizo el cambio, anótalo. Se arregla subiendo el "tiempo de comprobación" en **Configuración → Tiempos, en segundos** (hoy es 3).
+
+### 5.3 Casos raros
+- [ ] **Cámara apagada estando destacado** *(pendiente)*: destaca al teléfono, apaga su cámara y pulsa **¿Está destacado?**. Anota lo que dice la app y si Zoom lo sigue mostrando destacado.
+- [ ] **Persona con la cámara apagada:** con la cámara del teléfono apagada, **Destacar** no lo intenta y dice que la cámara está apagada.
+- [ ] **Panel tapado** *(pendiente)*: pon otra ventana encima del panel de participantes, sin minimizarlo, y pulsa **Leer participantes** y **¿Está destacado?**. Anota si funciona.
+- [ ] **Panel minimizado:** la app dice que no encuentra el panel o que está minimizado, y no hace nada en Zoom.
+- [ ] **Panel en las teles:** mueve el panel al monitor externo. La app no hace nada en Zoom y dice que hay que moverlo. Regrésalo.
+- [ ] **Menú junto al borde** *(pendiente)*: pon el panel pegado al borde de la laptop que da al monitor externo y pulsa **¿Está destacado?**. Si el menú cae sobre las teles, la app lo cierra y pide mover el panel. Anota dónde se abrió el menú.
+- [ ] **Menú ya abierto:** abre a mano el menú de alguien y pulsa **¿Está destacado?**. La app no hace nada y lo dice.
+- [ ] **Nombres repetidos** (opcional): si puedes, pon a dos dispositivos el mismo nombre en Zoom. Esas dos personas salen "con dudas" y no aparecen en "Persona que se prueba".
+
+---
+
+## 6. Caso 1: discursante por Zoom con imágenes
+
+Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda pantalla** de Zoom, con la cámara encendida. En la playlist de JW Library debe estar elegida una imagen.
+
+- [ ] **Poner discursante en las teles:** el proyector muestra la segunda ventana de Zoom con el discursante. El estado dice "Mostrando discursante".
+- [ ] **Mostrar imagen:**
+  - el proyector muestra JW Library;
+  - OBS cambia a la escena con la imagen;
+  - Zoom destaca a la laptop, y en el teléfono se ve la imagen en grande.
+- [ ] **Quitar imagen:**
+  - Zoom quita el destacado de la laptop;
+  - OBS vuelve a la escena de la cámara;
+  - el proyector muestra otra vez al discursante.
+  - *Pendiente de la especificación:* ¿el discursante sigue viéndose bien, o habría que volver a destacarlo? ¿El anclado se mantuvo con la cámara encendida?
+- [ ] Repite **Mostrar imagen → Quitar imagen** dos o tres veces seguidas: siempre sale igual.
+- [ ] **Terminar discurso:** el proyector muestra JW Library.
+- [ ] Cada paso queda anotado en el registro, con su hora.
+- [ ] *Opcional (pendiente):* compara con la otra forma, dejar OBS en la escena con la imagen y solo encender o apagar la cámara en Zoom. Anota cuál te parece más simple.
+
+---
+
+## 7. Caso 2: asignaciones por Zoom
+
+### 7.1 Una persona
+- [ ] En **Asignación por Zoom**, escribe el nombre del teléfono **sin acentos ni mayúsculas, con "Hno." delante**. Por ejemplo, si en Zoom se llama "Teléfono", escribe "hno. telefono". Pulsa **Preparar**.
+- [ ] La app lo encuentra y lo marca en verde con la cámara encendida.
+- [ ] Apaga la cámara del teléfono: **Iniciar asignación** se deshabilita. Vuelve a encenderla: se habilita.
+- [ ] **Iniciar asignación:** Zoom destaca al teléfono y el proyector muestra la fuente de la asignación. El estado dice "Asignación en curso".
+- [ ] **Terminar asignación:** Zoom quita el destacado y el proyector muestra JW Library.
+
+### 7.2 Dos personas
+- [ ] Escribe los dos nombres y pulsa **Preparar**. Los dos salen en verde.
+- [ ] **Iniciar asignación:** Zoom destaca al primero y **añade** al segundo. Quedan dos destacados.
+- [ ] **Terminar asignación:** quita los dos.
+- [ ] Los nombres aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
+- [ ] **Coincidencias dudosas:** si cambias en Zoom el nombre del otro dispositivo para que se parezca al del teléfono, la app pregunta en lugar de elegir sola.
+- [ ] Con **"(iPhone)"** u otro sufijo en el nombre de Zoom, la app lo encuentra igual.
+
+### 7.3 Qué ventana captura la asignación *(pendiente)*
+- [ ] Con dos destacados y **nadie anclado**, mira qué muestra la **segunda ventana** de Zoom: ¿a los dos? Mira también la principal. Anota cuál conviene para la fuente de la asignación.
+
+---
+
+## 8. Terminar con Zoom y cerrar la app
+
+- [ ] Con algo en curso (por ejemplo, una imagen mostrada), pulsa **Terminar con Zoom**:
+  - quita los destacados que puso la app;
+  - OBS vuelve a la escena de la cámara;
+  - el proyector muestra JW Library y luego **se cierra**;
+  - la **ventana multimedia de JW Library queda encima** en el monitor externo, no la segunda ventana de Zoom.
+- [ ] La **ventana principal de OBS no se cerró**.
+- [ ] Después de terminar, solo se puede volver a empezar: **Poner discursante** o **Preparar asignación** vuelven a abrir el proyector.
+- [ ] **Cerrar la app con el proyector abierto:** pregunta "¿Cerrar el proyector y dejar JW Library en las teles?".
+  - "Sí, cerrar el proyector" hace lo mismo que Terminar con Zoom y luego se cierra.
+  - "No, dejarlo abierto" se cierra y deja el proyector.
+- [ ] **JW Library "siempre encima"** *(pendiente)*: mientras el proyector está abierto, ¿la ventana multimedia de JW Library se ve alguna vez por encima de él? Debe quedar tapada.
+- [ ] **Proyector fuera de las teles:** abre a mano en OBS un proyector a pantalla completa en la laptop. "Revisar sistema" avisa ("Hay un proyector de OBS en … Ciérralo con Esc"), y la app no lo cierra. Ciérralo tú.
+
+---
+
+## 9. Errores, Restaurar y "Listo, ya lo hice"
+
+- [ ] **OBS cerrado a media sesión:** cierra OBS y pulsa **Poner discursante en las teles**. La app se detiene, dice qué paso falló y muestra lo que falta. El indicador de OBS sale en rojo. Vuelve a abrir OBS: se reconecta solo.
+- [ ] **Terminar a mano:** provoca un fallo, haz a mano lo que la app dice que falta y pulsa **Listo, ya lo hice**. La app sigue en el estado al que iba.
+- [ ] **Restaurar:** desde un fallo, o en medio de un caso, deja JW Library en las teles, quita los destacados y pone OBS en la escena de la cámara.
+- [ ] **Persona que se fue:** prepara una asignación y saca al teléfono de la reunión antes de iniciarla. La app no destaca a nadie más y lo dice.
+- [ ] **Texto equivocado de Zoom (seguridad):** en **Configuración → Textos de Zoom**, cambia "Quitar destacado" por **"Quitar"** y guarda. Destaca al teléfono y luego pulsa **Quitar destacado** en Probar Zoom. La app **se detiene** y dice que «Quitar» es parte de «Quitar destacado». **El teléfono no sale de la reunión.** Después vuelve a escribir "Quitar destacado".
+
+---
+
+## 10. Teclas rápidas (Fase 3)
+
+- [ ] Con la app **sin el foco** (con Zoom, JW Library u OBS al frente):
+  - **F1** muestra la imagen;
+  - **F2** la quita;
+  - **F3** inicia la asignación;
+  - **F4** la termina.
+- [ ] Siguen las reglas de los botones: si el botón estaría deshabilitado, la tecla no hace nada.
+- [ ] **Mantener presionada** la tecla no repite la acción.
+- [ ] **Tecla ocupada:** si otro programa ya usa una tecla, la app dice que "seguramente la usa otro programa".
+- [ ] **Teclas repetidas o no válidas:** escribe la misma tecla dos veces, o una letra sola, y la app la rechaza.
+- [ ] Dejar una tecla vacía la quita.
+- [ ] Al cerrar la app, F1 a F4 vuelven a funcionar en los demás programas.
+- [ ] *Para la congregación:* anota si alguna de esas teclas te hace falta en Zoom, JW Library u OBS.
+
+---
+
+## 11. Compartir pantalla *(pendientes)*
+
+- [ ] **La laptop comparte pantalla en Zoom.** Mientras comparte:
+  - ¿la segunda ventana sigue con su título? ¿La app muestra algún aviso en rojo?
+  - Al dejar de compartir, ¿todo vuelve a verse en verde en "Revisar sistema"?
+- [ ] **El teléfono comparte pantalla.** ¿Qué pasa con la segunda ventana de Zoom y con lo que se ve en el proyector?
+
+---
+
+## 12. Pruebas largas y finales
+
+- [ ] **12.1** Con la app abierta, cambia la vista de Zoom (galería y orador) y que alguien entre y salga. La segunda ventana conserva su título.
+- [ ] **12.2** Apaga y vuelve a conectar el monitor externo. La app dice que falta la pantalla de las teles y no hace nada en otra pantalla. Al reconectarlo, la vuelve a encontrar.
+- [ ] **12.3** Reinicia la laptop y abre todo de nuevo. La configuración sigue completa y "Revisar sistema" sale en verde.
+- [ ] **12.4** *(pendiente)* **Reunión larga:** deja la reunión y la app abiertas **una hora**, como dura una reunión. Al final, la segunda ventana sigue con su título. En el registro, cuenta cuántas veces tuvo que volver a ponérselo.
+- [ ] **12.5** Al final, el caso 1 y el caso 2 completos una vez más, seguidos, sin Restaurar entre ellos.
+
+---
+
+## 13. Qué me mandas
+
+- Los ✅ y ❌ de cada sección, con lo que viste en los ❌.
+- El texto exacto de cualquier mensaje rojo de la app.
+- Lo que anotaste en los puntos marcados como *pendiente*.
+- Si algo fue confuso o lento para un voluntario, aunque haya funcionado.
+
+Con eso cierro la Fase 4 y actualizo los pendientes. Lo que no se pudo ver aquí queda para la Fase 5, en la laptop de la congregación.
