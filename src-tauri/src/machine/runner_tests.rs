@@ -215,6 +215,38 @@ async fn case_two_runs_an_assignment_for_two() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_second_person_is_added_after_a_pause() {
+    async fn time_to_start(people: &[&str], pause: u32) -> Duration {
+        let mut config = Config::simulated();
+        config.timing.spotlight_pause_ms = pause;
+        let lab = Lab::with_config(config);
+        lab.camera("jose", true);
+        lab.camera("maria", true);
+        lab.engine.prepare(&people.iter().map(|name| name.to_string()).collect::<Vec<_>>()).await.unwrap();
+        let start = tokio::time::Instant::now();
+        lab.run(Action::StartAssignment).await;
+        assert_eq!(lab.state(), AppState::AssignmentLive);
+        start.elapsed()
+    }
+    let two = ["José Ramírez", "María Torres"];
+    let waited = time_to_start(&two, 1000).await - time_to_start(&two, 0).await;
+    assert_eq!(waited, Duration::from_secs(1));
+    assert_eq!(time_to_start(&two[..1], 1000).await, time_to_start(&two[..1], 0).await, "one person never waits");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_spotlight_that_zoom_ignores_is_not_tried_again() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentPreparing).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 1 }) });
+    lab.run(Action::StartAssignment).await;
+    let AppState::Error { step, .. } = lab.state() else { panic!("it should stop") };
+    assert_eq!(step, "Destacar en Zoom a Hna. María Torres");
+    let added = lab.system.take_changes().iter().filter(|change| change.what == "add_spotlight").count();
+    assert_eq!(added, 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_assignment_for_one_can_use_the_second_window() {
     let mut config = Config::simulated();
     config.zoom.assignment_window = crate::config::ZoomWindow::Second;

@@ -415,11 +415,16 @@ pub struct TimingConfig {
     pub step_seconds: u32,
     /// How long to wait for a finished step to show its effect.
     pub verify_seconds: u32,
+    /// How long a Zoom menu stays open before an option is chosen. Zoom may ignore one chosen sooner.
+    pub menu_pause_ms: u32,
+    /// How long to wait after spotlighting the first person before adding the second. Zoom may
+    /// ignore the second one if it comes sooner.
+    pub spotlight_pause_ms: u32,
 }
 
 impl Default for TimingConfig {
     fn default() -> Self {
-        Self { step_seconds: 10, verify_seconds: 3 }
+        Self { step_seconds: 10, verify_seconds: 3, menu_pause_ms: 500, spotlight_pause_ms: 1000 }
     }
 }
 
@@ -526,6 +531,12 @@ impl Config {
         }
         if !(1..=30).contains(&self.timing.verify_seconds) {
             return Err("El tiempo de comprobación debe estar entre 1 y 30 segundos.".into());
+        }
+        if self.timing.menu_pause_ms > 2000 {
+            return Err("La pausa antes de elegir en el menú de Zoom no puede pasar de 2000 milisegundos.".into());
+        }
+        if self.timing.spotlight_pause_ms > 5000 {
+            return Err("La pausa antes de añadir a la segunda persona no puede pasar de 5000 milisegundos.".into());
         }
         Ok(())
     }
@@ -668,6 +679,22 @@ mod tests {
         assert_eq!(config.obs.image_scene, "");
         assert_eq!(config.obs.port, 4455);
         assert_eq!((config.displays.tv, config.displays.timer), (2, 3));
+    }
+
+    #[test]
+    fn a_file_without_the_zoom_pauses_takes_them_and_keeps_the_rest() {
+        let dir = storage::test_dir();
+        fs::write(dir.join("config.json"), "{\"timing\":{\"stepSeconds\":20,\"verifySeconds\":5}}").unwrap();
+        let (mut config, warning) = ConfigFile::new(&dir, Config::default()).load();
+        assert_eq!(warning, None);
+        let expected = TimingConfig { step_seconds: 20, verify_seconds: 5, ..Default::default() };
+        assert_eq!(config.timing, expected);
+        assert_eq!((expected.menu_pause_ms, expected.spotlight_pause_ms), (500, 1000));
+
+        config.timing.menu_pause_ms = 2001;
+        assert!(config.check_valid().unwrap_err().contains("menú"));
+        config.timing = TimingConfig { spotlight_pause_ms: 5001, ..Default::default() };
+        assert!(config.check_valid().unwrap_err().contains("segunda persona"));
     }
 
     #[test]

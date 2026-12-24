@@ -183,6 +183,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ### 7.2 Dos personas
 - [ ] Escribe los dos nombres y pulsa **Preparar**. Los dos salen en verde.
 - [ ] **Iniciar asignación:** Zoom destaca al primero y **añade** al segundo. Quedan dos destacados.
+- [ ] **Repítelo unas 10 veces en cada orden** (*pendiente*): primero una persona y luego la otra, y después al revés. Anota cuántas veces falla. Si falla alguna, sube las **Pausas en Zoom** en Configuración y repite. Si nunca falla, puedes bajarlas poco a poco.
 - [ ] **Terminar asignación:** quita los dos.
 - [ ] Los nombres aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
 - [ ] **Coincidencias dudosas:** si cambias en Zoom el nombre del otro dispositivo para que se parezca al del teléfono, la app pregunta en lugar de elegir sola.

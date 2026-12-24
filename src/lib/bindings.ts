@@ -355,6 +355,13 @@ export type TimingConfig = {
 	stepSeconds: number,
 	/**  How long to wait for a finished step to show its effect. */
 	verifySeconds: number,
+	/**  How long a Zoom menu stays open before an option is chosen. Zoom may ignore one chosen sooner. */
+	menuPauseMs: number,
+	/**
+	 *  How long to wait after spotlighting the first person before adding the second. Zoom may
+	 *  ignore the second one if it comes sooner.
+	 */
+	spotlightPauseMs: number,
 };
 
 export type UpdateOffer = {

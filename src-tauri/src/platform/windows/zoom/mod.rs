@@ -343,6 +343,8 @@ impl Zoom {
             // Already done, or nothing to choose.
             done => return both(done.map(|_| ()), self.close_menu(config, &open).await),
         };
+        // Zoom may ignore an option chosen as soon as the menu opens.
+        tokio::time::sleep(Duration::from_millis(config.timing.menu_pause_ms.into())).await;
         if let Err(error) = given_up(flag) {
             return both(Err(error), self.close_menu(config, &open).await);
         }

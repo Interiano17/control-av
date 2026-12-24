@@ -125,6 +125,10 @@ impl Step {
 
     /// Runs the step and checks its effect. The error is a message for the volunteer.
     pub async fn run(self, context: &Context) -> std::result::Result<(), String> {
+        // Zoom may ignore a spotlight added right after another one. Not part of the step's time.
+        if matches!(self, Step::SpotlightAssignee(index) if index > 0) {
+            sleep(Duration::from_millis(context.config.timing.spotlight_pause_ms.into())).await;
+        }
         act_and_verify(&context.config.timing, self.act(context), || self.verify(context)).await
     }
 

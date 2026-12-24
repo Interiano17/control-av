@@ -289,7 +289,7 @@ const config: Config = {
     menuClose: "closeWindow",
   },
   shortcuts: { showImage: "", hideImage: "", startAssignment: "", endAssignment: "" },
-  timing: { stepSeconds: 10, verifySeconds: 3 },
+  timing: { stepSeconds: 10, verifySeconds: 3, menuPauseMs: 500, spotlightPauseMs: 1000 },
 };
 
 const screens: Display[] = [

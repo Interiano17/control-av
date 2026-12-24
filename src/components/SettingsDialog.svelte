@@ -296,6 +296,23 @@
           </label>
         </div>
       </fieldset>
+
+      <fieldset>
+        <legend>Pausas en Zoom, en milisegundos</legend>
+        <p class="muted">
+          Si la app va muy rápido, Zoom puede ignorar un destacado. Si eso pasa, sube estos números. 1000 es un segundo.
+        </p>
+        <div class="grid">
+          <label>
+            Antes de elegir en el menú
+            <input type="number" min="0" max="2000" required bind:value={config.timing.menuPauseMs} />
+          </label>
+          <label>
+            Antes de añadir a la segunda persona
+            <input type="number" min="0" max="5000" required bind:value={config.timing.spotlightPauseMs} />
+          </label>
+        </div>
+      </fieldset>
     </form>
   {:else if !problem}
     <p>Cargando…</p>
