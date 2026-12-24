@@ -315,6 +315,8 @@ export type Snapshot = {
 	warning?: string | null,
 	/**  Why the second Zoom window does not have its title. Gone as soon as it is solved. */
 	zoomTitleProblem?: string | null,
+	/**  The same for the window of JW Library for the TVs. */
+	jwTitleProblem?: string | null,
 	update?: UpdateOffer | null,
 	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
 	zoomTask?: string | null,
@@ -399,7 +401,10 @@ export type WindowsConfig = {
 	zoomMain: WindowPattern,
 	zoomSecond: WindowPattern,
 	zoomParticipants: WindowPattern,
+	/**  Either window of JW Library: both look the same, and the one on the TVs is the one for multimedia. */
 	jwMedia: WindowPattern,
+	/**  Title that the app gives to that one, so OBS can tell it from the main one. */
+	jwMediaTitle: string,
 	/**  Both meeting windows look the same, but only the main one owns the toolbar, which has this class. */
 	zoomToolbarClass: string,
 	/**  Title that the app gives to the second window, so OBS can tell it from the main one. */

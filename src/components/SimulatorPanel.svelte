@@ -12,7 +12,7 @@
       [
         { kind: "obsConnected", label: "OBS abierto", on: simulator.obsConnected, source: sources.obs },
         { kind: "inMeeting", label: "Zoom en reunión", on: simulator.inMeeting, source: sources.zoom },
-        { kind: "jwOpen", label: "JW Library abierta", on: simulator.jwOpen, source: sources.windows },
+        { kind: "jwOpen", label: "Multimedia de JW Library abierta", on: simulator.jwOpen, source: sources.windows },
         {
           kind: "secondWindowOpen",
           label: "Segunda ventana de Zoom abierta",

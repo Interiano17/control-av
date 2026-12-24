@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout, Instant};
 
+use super::jw_windows::{media_window, JW_MEDIA_MISSING};
 use super::state::Action;
 use crate::config::{Config, TimingConfig, TvSource, WindowRole};
 use crate::names::Candidate;
@@ -247,6 +248,10 @@ impl Context {
     }
 
     pub async fn window(&self, role: WindowRole) -> Result<WindowRef> {
+        if role == WindowRole::JwMedia {
+            let media = media_window(&self.platform, &self.config).await?;
+            return media.map(|media| media.window).ok_or_else(|| other(JW_MEDIA_MISSING));
+        }
         let pattern = self.config.windows.pattern(role);
         if pattern.is_empty() {
             return Err(not_configured(role.label()));

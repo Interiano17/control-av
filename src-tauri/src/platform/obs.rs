@@ -130,11 +130,12 @@ fn capture_target(kind: &str, settings: &Value) -> Option<CaptureTarget> {
     }
     let window = settings["window"].as_str().unwrap_or_default();
     let parts: Vec<&str> = window.split(':').collect();
-    let title = match parts.as_slice() {
-        [title, _, _] => title.replace("#3A", ":").replace("#22", "#"),
-        _ => String::new(),
+    let read = |part: &str| part.replace("#3A", ":").replace("#22", "#");
+    let (title, program) = match parts.as_slice() {
+        [title, _, program] => (read(title), read(program)),
+        _ => Default::default(),
     };
-    Some(CaptureTarget { title, by_title: settings["priority"].as_i64().unwrap_or(0) == PRIORITY_TITLE })
+    Some(CaptureTarget { title, program, by_title: settings["priority"].as_i64().unwrap_or(0) == PRIORITY_TITLE })
 }
 
 impl ObsWebSocket {
@@ -282,6 +283,21 @@ impl Obs for ObsWebSocket {
         let client = self.client()?;
         let input = answer(client.inputs().settings::<Value>(source.into())).await?;
         Ok(capture_target(&input.kind, &input.settings))
+    }
+
+    async fn window_captures(&self, scene: &str) -> Result<Vec<(String, CaptureTarget)>> {
+        let mut found: Vec<(String, CaptureTarget)> = vec![];
+        for item in self.items(scene).await? {
+            let name = item.source_name;
+            // The same source may be twice in a scene.
+            if item.input_kind.as_deref() != Some(WINDOW_CAPTURE) || found.iter().any(|(known, _)| *known == name) {
+                continue;
+            }
+            if let Some(target) = self.window_capture(&name).await? {
+                found.push((name, target));
+            }
+        }
+        Ok(found)
     }
 }
 

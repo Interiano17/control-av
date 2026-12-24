@@ -11,10 +11,10 @@ use specta::Type;
 
 use super::sequences::{steps, within, Context, Step};
 use super::state::{Action, AppState, Mode};
-use super::zoom_windows;
+use super::{jw_windows, zoom_windows};
 use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
-use crate::config::{Config, ConfigFile};
+use crate::config::{Config, ConfigFile, WindowRole};
 use crate::names::{resolve, Candidate, Slot};
 use crate::platform::{Display, Platform, Sources, WindowInfo, ZoomUse};
 
@@ -66,6 +66,8 @@ pub struct Snapshot {
     pub warning: Option<String>,
     /// Why the second Zoom window does not have its title. Gone as soon as it is solved.
     pub zoom_title_problem: Option<String>,
+    /// The same for the window of JW Library for the TVs.
+    pub jw_title_problem: Option<String>,
     pub update: Option<UpdateOffer>,
     /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
     pub zoom_task: Option<String>,
@@ -91,6 +93,7 @@ struct Inner {
     config: Config,
     warning: Option<String>,
     zoom_title_problem: Option<String>,
+    jw_title_problem: Option<String>,
     update: Option<PendingUpdate>,
     zoom_by_hand: bool,
     zoom_task: Option<String>,
@@ -198,6 +201,7 @@ impl Engine {
                 config,
                 warning,
                 zoom_title_problem: None,
+                jw_title_problem: None,
                 update: None,
                 zoom_by_hand,
                 zoom_task: None,
@@ -229,6 +233,7 @@ impl Engine {
             log: inner.log.iter().cloned().collect(),
             warning: inner.warning.clone(),
             zoom_title_problem: inner.zoom_title_problem.clone(),
+            jw_title_problem: inner.jw_title_problem.clone(),
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
             close_question: inner.close_question,
@@ -362,7 +367,7 @@ impl Engine {
     }
 
     /// Reads connections and cameras. Called on a timer; the only thing it changes outside the app is
-    /// the title of the second Zoom window.
+    /// the title of the second Zoom window and of the one of JW Library for the TVs.
     pub async fn refresh(&self) {
         let (config, names, preparing) = {
             let inner = self.inner();
@@ -399,40 +404,50 @@ impl Engine {
         if changed {
             self.emit();
         }
-        self.name_second_zoom_window().await;
+        self.name_windows().await;
         self.refresh_update().await;
     }
 
-    /// Never during a sequence. Each change is noted, and a problem only once while it lasts.
-    async fn name_second_zoom_window(&self) {
+    /// Titles that OBS needs, one window after the other. Never during a sequence.
+    async fn name_windows(&self) {
         let Ok(_naming) = self.naming.try_lock() else { return };
-        let config = {
-            let inner = self.inner();
-            if inner.busy() {
-                return;
-            }
-            inner.config.clone()
-        };
-        let result = zoom_windows::name_second_window(&self.platform, &config).await;
+        for role in [WindowRole::ZoomSecond, WindowRole::JwMedia] {
+            let config = {
+                let inner = self.inner();
+                if inner.busy() {
+                    return;
+                }
+                inner.config.clone()
+            };
+            let (title, result) = if role == WindowRole::JwMedia {
+                (&config.windows.jw_media_title, jw_windows::name_media_window(&self.platform, &config).await)
+            } else {
+                (&config.windows.zoom_second_title, zoom_windows::name_second_window(&self.platform, &config).await)
+            };
+            self.note_title(role, title.trim(), result);
+        }
+    }
+
+    /// Each change is noted, and a problem only once while it lasts.
+    fn note_title(&self, role: WindowRole, title: &str, result: Result<Option<String>, String>) {
         let changed = {
             let mut inner = self.inner();
+            let window = role.label();
             if let Ok(Some(before)) = &result {
-                let title = config.windows.zoom_second_title.trim();
-                inner.add_log(
-                    LogLevel::Ok,
-                    format!("La segunda ventana de Zoom se llamaba «{before}» y ahora «{title}»"),
-                );
+                inner.add_log(LogLevel::Ok, format!("La {window} se llamaba «{before}» y ahora «{title}»"));
             }
             let renamed = matches!(result, Ok(Some(_)));
             let problem = result.err();
-            let other = inner.zoom_title_problem != problem;
+            let known = if role == WindowRole::JwMedia { &inner.jw_title_problem } else { &inner.zoom_title_problem };
+            let other = *known != problem;
             if let Some(problem) = problem.as_ref().filter(|_| other) {
-                inner.add_log(
-                    LogLevel::Error,
-                    format!("Falló: poner el título a la segunda ventana de Zoom. {problem}"),
-                );
+                inner.add_log(LogLevel::Error, format!("Falló: poner el título a la {window}. {problem}"));
             }
-            inner.zoom_title_problem = problem;
+            if role == WindowRole::JwMedia {
+                inner.jw_title_problem = problem;
+            } else {
+                inner.zoom_title_problem = problem;
+            }
             renamed || other
         };
         if changed {
@@ -481,8 +496,8 @@ impl Engine {
     }
 
     pub async fn check_system(&self) -> Vec<CheckItem> {
-        // If the app has just opened, the window may still have its old title.
-        self.name_second_zoom_window().await;
+        // If the app has just opened, the windows may still have their old title.
+        self.name_windows().await;
         let items = checks::check_system(&self.platform, &self.config()).await;
         self.refresh().await;
         items

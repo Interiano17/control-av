@@ -107,6 +107,29 @@ pub struct OpenWindow {
     pub overlay: bool,
     /// It belongs to this app.
     pub own: bool,
+    /// The window of a Store app inside this one, which is only its frame. OBS lists the title of the
+    /// one inside, but looks for the title of the frame.
+    pub inner: Option<WindowRef>,
+}
+
+/// The window of JW Library for the TVs, with the one inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaWindow {
+    pub window: WindowRef,
+    pub inner: Option<WindowRef>,
+}
+
+impl MediaWindow {
+    /// OBS needs it in both.
+    pub fn has_title(&self, title: &str) -> bool {
+        self.window.title == title && self.inner.as_ref().is_none_or(|inner| inner.title == title)
+    }
+
+    /// The title of whichever does not have this one.
+    pub fn title_without(&self, title: &str) -> String {
+        let both = std::iter::once(&self.window).chain(&self.inner);
+        both.map(|window| &window.title).find(|now| *now != title).cloned().unwrap_or_default()
+    }
 }
 
 /// Where a window is, to put it back there.
@@ -207,6 +230,56 @@ impl Desk {
                 let titles: Vec<_> = several.iter().map(|window| format!("«{}»", window.title)).collect();
                 Err(PlatformError::SeveralWindows { count: several.len(), titles: titles.join(", ") })
             }
+        }
+    }
+
+    /// Whether a window is of JW Library, whichever of them was chosen in Settings. The title says
+    /// nothing, because the app changes one of them. It only counts for a minimized window: Windows
+    /// does not say its program then, and all the Store apps have the same class.
+    fn is_jw(window: &OpenWindow, pattern: &WindowPattern) -> bool {
+        let clean = |text: &str| text.trim().to_lowercase();
+        if window.own || !clean(&window.class_name).contains(&clean(&pattern.class_name)) {
+            return false;
+        }
+        if !window.program.is_empty() {
+            return same_program(&window.program, &pattern.process);
+        }
+        let (title, chosen) = (clean(&window.title), clean(&pattern.title));
+        let alike = title.contains(&chosen) || chosen.contains(&title);
+        window.minimized && !title.is_empty() && !chosen.is_empty() && alike
+    }
+
+    /// The window of JW Library for the TVs: the only one on that screen, with another one elsewhere,
+    /// even minimized. `None` if there is none on the TVs. `title` is the one that the app gives it.
+    pub fn find_media(&self, pattern: &WindowPattern, title: &str, tv: &Display) -> Result<Option<MediaWindow>> {
+        let other = |message: String| Err(PlatformError::Other(message));
+        // Where that monitor is now, in case the screens changed.
+        let Some(tv) = self.displays.iter().find(|screen| !screen.id.is_empty() && screen.id == tv.id) else {
+            return other("La pantalla de las teles ya no está conectada.".into());
+        };
+        let on_tv = |window: &OpenWindow| {
+            !window.minimized && self.home(self.area(window)).is_some_and(|home| home.id == tv.id)
+        };
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            self.windows.iter().filter(|window| Self::is_jw(window, pattern)).partition(|window| on_tv(window));
+        match here.as_slice() {
+            [] => Ok(None),
+            [_] if elsewhere.is_empty() => other(
+                "Solo hay una ventana de JW Library, en las teles, y la app no sabe si es la multimedia o la principal. \
+                 Abre las dos: la multimedia en las teles y la principal en otra pantalla."
+                    .into(),
+            ),
+            [_] if !title.is_empty() && elsewhere.iter().any(|window| window.title == title) => other(format!(
+                "Otra ventana de JW Library, fuera de las teles, ya se llama «{title}», y la app no cambia ninguna. \
+                 Deja la multimedia en las teles y la principal en otra pantalla. Si sigue igual, cierra JW Library y \
+                 ábrela otra vez."
+            )),
+            [media] => Ok(Some(MediaWindow { window: WindowRef::from(*media), inner: media.inner.clone() })),
+            several => other(format!(
+                "Hay {} ventanas de JW Library en las teles, y la app no sabe cuál es la multimedia. Deja ahí solo la \
+                 multimedia y mueve la principal a otra pantalla.",
+                several.len()
+            )),
         }
     }
 
@@ -405,9 +478,14 @@ fn release_others<H: Hands>(hands: &mut H, guard: &TimerGuard, kept: &Kept, show
     Ok(())
 }
 
-/// Changes the title and nothing else.
+/// Changes the title and nothing else. A Store app needs it in its frame and in the window inside.
 pub fn rename<H: Hands>(hands: &mut H, guard: &TimerGuard, window: &WindowRef, title: &str) -> Result<()> {
-    change(hands, guard, window, None, |hands| hands.set_title(window.id, title))
+    change(hands, guard, window, None, |hands| hands.set_title(window.id, title))?;
+    let inner = hands.look()?.window(window)?.inner.clone();
+    let Some(inner) = inner else { return Ok(()) };
+    // The frame and the window inside belong to different programs, and either may be frozen.
+    hands.wait_until_ready(&inner)?;
+    change(hands, guard, window, None, |hands| hands.set_title(inner.id, title))
 }
 
 /// Closes the projector of OBS on a screen. With any doubt it closes nothing.

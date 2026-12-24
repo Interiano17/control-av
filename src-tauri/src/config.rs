@@ -8,8 +8,9 @@ use serde_json::Value;
 use specta::Type;
 
 use crate::platform::mock::{
-    simulated_display_id, SIMULATED_ASSIGNMENT_SOURCE, SIMULATED_JW_SOURCE, SIMULATED_MEETING_CLASS, SIMULATED_OBS,
-    SIMULATED_PROJECTOR_SCENE, SIMULATED_SPEAKER_SOURCE, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM,
+    simulated_display_id, SIMULATED_ASSIGNMENT_SOURCE, SIMULATED_IMAGE_SCENE, SIMULATED_JW, SIMULATED_JW_CLASS,
+    SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_MEETING_CLASS, SIMULATED_OBS, SIMULATED_PROJECTOR_SCENE,
+    SIMULATED_SPEAKER_SOURCE, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM,
 };
 use crate::platform::{Display, PlatformError, Source, Sources, ZoomUse};
 use crate::storage::{self, Loaded};
@@ -201,7 +202,10 @@ pub struct WindowsConfig {
     pub zoom_main: WindowPattern,
     pub zoom_second: WindowPattern,
     pub zoom_participants: WindowPattern,
+    /// Either window of JW Library: both look the same, and the one on the TVs is the one for multimedia.
     pub jw_media: WindowPattern,
+    /// Title that the app gives to that one, so OBS can tell it from the main one.
+    pub jw_media_title: String,
     /// Both meeting windows look the same, but only the main one owns the toolbar, which has this class.
     pub zoom_toolbar_class: String,
     /// Title that the app gives to the second window, so OBS can tell it from the main one.
@@ -217,6 +221,7 @@ impl Default for WindowsConfig {
             zoom_second: WindowPattern::default(),
             zoom_participants: WindowPattern::default(),
             jw_media: WindowPattern::default(),
+            jw_media_title: "JW Library - Teles".into(),
             zoom_toolbar_class: "ZPToolBarParentWndClass".into(),
             zoom_second_title: "Zoom Reunión - Teles".into(),
             // From the code of OBS, in Spanish. Its class is still unknown.
@@ -250,6 +255,11 @@ impl WindowsConfig {
     /// Closing a window needs both: the program alone would also match the main window of OBS.
     pub fn knows_the_projector(&self) -> bool {
         !self.obs_projector.title.trim().is_empty() && !self.obs_projector.process.trim().is_empty()
+    }
+
+    /// The title is not needed: the app changes it.
+    pub fn knows_jw_library(&self) -> bool {
+        !self.jw_media.process.trim().is_empty() && !self.jw_media.class_name.trim().is_empty()
     }
 
     pub fn pattern(&self, role: WindowRole) -> WindowPattern {
@@ -434,7 +444,7 @@ impl Config {
             },
             obs: ObsConfig {
                 projector_scene: SIMULATED_PROJECTOR_SCENE.into(),
-                image_scene: "Audio y video".into(),
+                image_scene: SIMULATED_IMAGE_SCENE.into(),
                 webcam_scene: "Discursante".into(),
                 sources: ProjectorSources {
                     jw_library: SIMULATED_JW_SOURCE.into(),
@@ -447,7 +457,12 @@ impl Config {
                 zoom_main: meeting("Zoom principal (simulado)"),
                 zoom_second: meeting("Zoom segunda (simulado)"),
                 zoom_participants: by_title("Participantes (simulado)"),
-                jw_media: by_title("JW Library multimedia (simulado)"),
+                jw_media: WindowPattern {
+                    process: SIMULATED_JW.into(),
+                    class_name: SIMULATED_JW_CLASS.into(),
+                    ..by_title(SIMULATED_JW)
+                },
+                jw_media_title: SIMULATED_JW_MEDIA_TITLE.into(),
                 zoom_toolbar_class: SIMULATED_TOOLBAR_CLASS.into(),
                 zoom_second_title: "Zoom segunda (simulado) - Teles".into(),
                 obs_projector: WindowPattern {
@@ -540,7 +555,8 @@ impl Config {
             (windows.zoom_toolbar_class.trim().is_empty(), "clase de la barra de herramientas de Zoom"),
             (windows.zoom_second_title.trim().is_empty(), "título para la segunda ventana de Zoom"),
             (for_zoom(windows.zoom_participants.is_empty()), WindowRole::ZoomParticipants.label()),
-            (windows.jw_media.is_empty(), WindowRole::JwMedia.label()),
+            (!windows.knows_jw_library(), "ventana multimedia de JW Library (programa y clase)"),
+            (windows.jw_media_title.trim().is_empty(), "título para la ventana multimedia de JW Library"),
         ]
         .into_iter()
         .chain(self.zoom.reading_texts().map(|(text, label)| (for_zoom(text.is_empty()), label)))
@@ -774,6 +790,13 @@ mod tests {
         unknown.windows.obs_projector.title.clear();
         assert_eq!(unknown.missing(ZoomUse::Controls), ["cómo reconocer el proyector de OBS (programa y título)"]);
         assert!(Config::simulated().missing(ZoomUse::Controls).is_empty());
+        let mut jw = Config::simulated();
+        jw.windows.jw_media.class_name.clear();
+        jw.windows.jw_media_title = " ".into();
+        assert_eq!(
+            jw.missing(ZoomUse::ByHand),
+            ["ventana multimedia de JW Library (programa y clase)", "título para la ventana multimedia de JW Library"]
+        );
         let mut texts = Config::simulated();
         texts.zoom.video_on.clear();
         assert_eq!(texts.missing(ZoomUse::Reads), ["texto de Zoom: cámara encendida"]);
@@ -789,12 +812,13 @@ mod tests {
     }
 
     #[test]
-    fn an_older_file_gets_the_texts_of_the_menu() {
+    fn an_older_file_gets_what_is_new() {
         let mut saved = serde_json::to_value(Config::default()).unwrap();
         let zoom = saved["zoom"].as_object_mut().unwrap();
         for key in ["replaceSpotlight", "menuClass", "menuClose"] {
             zoom.remove(key);
         }
+        saved["windows"].as_object_mut().unwrap().remove("jwMediaTitle");
         let defaults = serde_json::to_value(Config::default()).unwrap();
         fill_missing(&mut saved, &defaults);
         let config: Config = serde_json::from_value(saved).unwrap();
@@ -803,6 +827,7 @@ mod tests {
             (config.zoom.menu_class.as_str(), config.zoom.menu_close),
             ("WCN_ModelessWnd", MenuClose::CloseWindow)
         );
+        assert_eq!(config.windows.jw_media_title, "JW Library - Teles");
     }
 
     #[test]

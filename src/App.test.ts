@@ -23,6 +23,7 @@ const base: Snapshot = {
   warning: null,
   update: null,
   zoomTitleProblem: null,
+  jwTitleProblem: null,
   zoomTask: null,
   closeQuestion: false,
   sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
@@ -267,6 +268,7 @@ const config: Config = {
     zoomSecond: anyWindow,
     zoomParticipants: anyWindow,
     jwMedia: anyWindow,
+    jwMediaTitle: "JW - Teles",
     zoomToolbarClass: "Barra",
     zoomSecondTitle: "Reunión - Teles",
     obsProjector: { title: "Proyector", process: "obs64", className: "" },
@@ -374,6 +376,7 @@ test("a window is chosen from the ones that are open", async () => {
   await fireEvent.click(button("Guardar"));
   const saved = savedConfig(calls);
   expect(saved.windows.jwMedia).toEqual(openWindows[0]?.pattern);
+  expect(saved.windows.jwMediaTitle).toBe("JW - Teles");
   expect(saved.windows.zoomSecond).toEqual(anyWindow);
   expect(saved.timer).toEqual({ program: "timer", absent: false });
 });
@@ -389,6 +392,23 @@ test("the second Zoom window keeps its title when another one is chosen", async 
   expect(windows.zoomSecondTitle).toBe("Otro título");
   expect(windows.zoomSecond.className).toBe("Marco");
   expect(windows.zoomToolbarClass).toBe("Barra");
+});
+
+test("the title for the JW Library window can be changed", async () => {
+  const calls = await openSettings();
+  const title = screen.getByLabelText("Título que le pone la app en las teles");
+  expect(title).toHaveValue("JW - Teles");
+  await fireEvent.input(title, { target: { value: "Otro" } });
+  await fireEvent.click(button("Guardar"));
+  expect(savedConfig(calls).windows.jwMediaTitle).toBe("Otro");
+});
+
+test("a JW Library window without its title is shown in red until it is solved", async () => {
+  await open({ jwTitleProblem: "Hay 2 ventanas de JW Library en las teles." });
+  expect(screen.getByRole("alert")).toHaveTextContent("multimedia de JW Library. Hay 2 ventanas");
+  expect(button("Poner discursante en las teles")).toBeEnabled();
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
 });
 
 test("a Zoom window without its title is shown in red until it is solved", async () => {

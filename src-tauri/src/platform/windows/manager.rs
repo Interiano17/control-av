@@ -27,7 +27,7 @@ use async_trait::async_trait;
 
 use super::{displays, on_windows, text, Turn};
 use crate::config::WindowPattern;
-use crate::platform::desk::{self, Area, Desk, Hands, Kept, OpenWindow, Placement};
+use crate::platform::desk::{self, Area, Desk, Hands, Kept, MediaWindow, OpenWindow, Placement};
 use crate::platform::timer_guard::TimerGuard;
 use crate::platform::{Display, PlatformError, Result, WindowInfo, WindowManager, WindowRef};
 
@@ -74,6 +74,11 @@ impl WindowManager for WindowsManager {
     async fn find_all(&self, pattern: &WindowPattern) -> Result<Vec<WindowRef>> {
         let pattern = pattern.clone();
         self.read(move |desk| Ok(desk.find_all(&pattern))).await
+    }
+
+    async fn find_media(&self, pattern: &WindowPattern, title: &str, tv: &Display) -> Result<Option<MediaWindow>> {
+        let (pattern, title, tv) = (pattern.clone(), title.to_string(), tv.clone());
+        self.read(move |desk| desk.find_media(&pattern, &title, &tv)).await
     }
 
     async fn placement(&self, window: &WindowRef) -> Result<Placement> {
@@ -174,19 +179,19 @@ fn read_window(window: HWND, own_process: u32, programs: &mut HashMap<u32, Strin
         }
         let mut frame = RECT::default();
         GetWindowRect(window, &mut frame).ok()?;
-        let mut title = [0; 512];
-        InternalGetWindowText(window, &mut title);
         let class_name = class_of(window);
         let style = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
         let process = process_of(window);
         // The frame of a Store app belongs to Windows. Without the app inside, nobody knows whose it is.
-        let program = match if class_name == STORE_APP_FRAME { app_inside(window, process) } else { Some(process) } {
+        let framed = class_name == STORE_APP_FRAME;
+        let inner = if framed { app_inside(window, process) } else { None };
+        let program = match if framed { inner.map(process_of) } else { Some(process) } {
             Some(process) => programs.entry(process).or_insert_with(|| program_name(process)).clone(),
             None => String::new(),
         };
         Some(OpenWindow {
             id: id(window),
-            title: text(&title),
+            title: title_of(window),
             program,
             class_name,
             owner: owner_of(window).unwrap_or(0),
@@ -199,6 +204,7 @@ fn read_window(window: HWND, own_process: u32, programs: &mut HashMap<u32, Strin
             topmost: style.contains(WS_EX_TOPMOST),
             overlay: style.contains(WS_EX_TRANSPARENT),
             own: process == own_process,
+            inner: inner.map(|inner| WindowRef { id: id(inner), title: title_of(inner) }),
         })
     }
 }
@@ -206,6 +212,14 @@ fn read_window(window: HWND, own_process: u32, programs: &mut HashMap<u32, Strin
 fn owner_of(window: HWND) -> Option<u64> {
     // SAFETY: it only reads, and fails if the window no longer exists or has no owner.
     unsafe { GetWindow(window, GW_OWNER) }.ok().map(id)
+}
+
+/// Read by Windows itself, so a frozen window cannot block it.
+fn title_of(window: HWND) -> String {
+    let mut title = [0; 512];
+    // SAFETY: it only writes in the buffer, whose size it knows.
+    unsafe { InternalGetWindowText(window, &mut title) };
+    text(&title)
 }
 
 fn class_of(window: HWND) -> String {
@@ -237,12 +251,12 @@ fn process_of(window: HWND) -> u32 {
     process
 }
 
-/// Process of the Store app inside a frame: the first one that is not the owner of the frame.
-fn app_inside(frame: HWND, frame_process: u32) -> Option<u32> {
+/// Window of the Store app inside a frame: the first one of another process.
+fn app_inside(frame: HWND, frame_process: u32) -> Option<HWND> {
     let mut children: Vec<HWND> = Vec::new();
     // SAFETY: the callback only receives the vector, and only during this call.
     let _ = unsafe { EnumChildWindows(Some(frame), Some(collect), LPARAM(&raw mut children as isize)) };
-    children.into_iter().map(process_of).find(|process| *process != 0 && *process != frame_process)
+    children.into_iter().find(|child| ![0, frame_process].contains(&process_of(*child)))
 }
 
 /// File name without extension, as Task Manager shows it in Details. Empty if Windows does not say.
@@ -381,6 +395,7 @@ impl Hands for RealHands<'_> {
 
     /// If the time runs out, Windows drops the message, so the window does not change its title later.
     fn set_title(&mut self, id: u64, title: &str) -> Result<()> {
+        let wanted = title;
         let title = HSTRING::from(title);
         let mut accepted = 0;
         // SAFETY: the text lives until the call returns, and Windows copies it for the other program.
@@ -391,7 +406,8 @@ impl Hands for RealHands<'_> {
                 SendMessageTimeoutW(handle(id), WM_SETTEXT, WPARAM(0), text, flags, limit, Some(&mut accepted));
             (answer.0 != 0, GetLastError())
         };
-        if answered && accepted != 0 {
+        // What the window answers matters less than the title it ends up with.
+        if answered && (accepted != 0 || title_of(handle(id)) == wanted) {
             return Ok(());
         }
         Err(if answered { PlatformError::Other("La ventana no aceptó el título.".into()) } else { refused(error) })

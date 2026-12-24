@@ -17,7 +17,7 @@ Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
 - [ ] Al abrirla, arriba dice que es la versión de pruebas y que controla el equipo real.
 
 ### 0.2 Lo que necesitas
-- La laptop con el **monitor externo conectado**. Para estas pruebas, ese monitor hace de "teles".
+- La laptop con el **monitor externo conectado**. En esta guía, ese monitor hace de "teles". También puede ser al revés, con la pantalla de la laptop como "teles": lo importante es que ahí estén el proyector, la ventana multimedia de JW Library y la segunda ventana de Zoom, y que en Configuración elijas esa misma pantalla.
 - **Dos participantes más con cámara**, por ejemplo el teléfono y otro dispositivo. Para la asignación de dos personas hacen falta los dos.
 - OBS, JW Library y Zoom en su última versión, y Zoom en español.
 
@@ -30,10 +30,10 @@ Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
   - "Guardar los proyectores al salir": **apagada**.
 - [ ] **Tres escenas:**
   - **Escena del proyector** (la que se ve en las teles), con tres capturas de ventana, método "Moderno (WGC)":
-    - la ventana multimedia de JW Library;
+    - la ventana multimedia de JW Library, buscada por el título **"JW Library - Teles"** con la opción de que el título debe coincidir. Ese título aparece en la lista de OBS cuando la app ya se lo puso (punto 3);
     - la segunda ventana de Zoom, buscada por el título **"Zoom Reunión - Teles"** con la opción de que el título debe coincidir;
     - la ventana de Zoom de la asignación. Por ahora puede ser la misma segunda ventana; el punto 7.3 ayuda a decidir.
-  - **Escena con la imagen** (la que va a Zoom al mostrar una imagen): captura la ventana multimedia de JW Library.
+  - **Escena con la imagen** (la que va a Zoom al mostrar una imagen): captura la ventana multimedia de JW Library, **también por el título "JW Library - Teles"**. Con el título de antes, a Zoom iría la ventana principal.
   - **Escena de la cámara**: la webcam.
 - [ ] La **cámara virtual de OBS** está iniciada.
 
@@ -46,7 +46,7 @@ Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
 
 ### 0.5 JW Library
 - [ ] Una playlist con 2 o 3 imágenes.
-- [ ] La **ventana multimedia** abierta en el monitor externo.
+- [ ] La **ventana multimedia** abierta en la pantalla que hace de teles, y la **principal en la otra**. Así sabe la app cuál es cuál.
 
 ---
 
@@ -57,7 +57,7 @@ Abre **Configuración**:
 - [ ] **Timer:** marca **"Este equipo no tiene timer"**.
 - [ ] **OBS:** escribe la dirección, el puerto y la contraseña, y guarda. Vuelve a entrar y elige las tres escenas y las tres fuentes de la escena del proyector: la de JW Library, la del discursante y la de la asignación.
 - [ ] **Ventanas:** elige de la lista la ventana principal de Zoom, la segunda ventana, el panel de participantes y la ventana multimedia de JW Library.
-  - Anota el **título y la clase** de la ventana multimedia de JW Library; es un pendiente.
+  - En la multimedia de JW Library sirve cualquiera de sus dos ventanas, porque son iguales. El título que le pone la app es "JW Library - Teles".
   - En el panel, si el título trae el número ("Participantes (3)"), deja solo la parte que no cambia.
 - [ ] **Textos de Zoom:** déjalos como vienen. En "Cómo cerrar el menú sin elegir nada" debe decir **"Cerrar la ventana del menú"**.
 - [ ] **Teclas rápidas:** deja F1 a F4 por ahora.
@@ -73,7 +73,7 @@ Con OBS, Zoom (en la reunión) y JW Library abiertos, pulsa **Revisar sistema**.
 - [ ] Todo sale en verde:
   - Configuración, Pantallas, Timer ("Este equipo no tiene timer");
   - OBS, Escenas de OBS, Fuentes del proyector, Proyector de OBS ("Abierto en las teles");
-  - Capturas de Zoom en OBS;
+  - Capturas de Zoom en OBS y Capturas de JW Library en OBS;
   - Ventana principal de Zoom, Segunda ventana de Zoom, Ventana multimedia de JW Library;
   - Reunión de Zoom, Panel de participantes, Nuestra cámara en Zoom;
   - **Menú de Zoom:** "Se abre y se cierra. Nuestra cámara no está destacada".
@@ -94,11 +94,19 @@ Si algo sale en rojo, anota el texto exacto.
 - [ ] **Desactiva y vuelve a activar "Usar monitores duales"** en Zoom, o sal de la reunión y vuelve a entrar. La app le vuelve a poner el título a la segunda ventana en unos 2 segundos, y lo anota.
 - [ ] Al **cerrar la app**, la segunda ventana se queda con su título "Zoom Reunión - Teles".
 
+**Ventana multimedia de JW Library:**
+- [ ] Con la app abierta, la multimedia pasa a llamarse **"JW Library - Teles"** en unos 2 segundos, y el registro lo anota. La principal sigue llamándose "JW Library".
+- [ ] **Cambia de imagen y pon un video.** El título se queda, y el registro no anota otro cambio.
+- [ ] **Cierra la multimedia y vuelve a abrirla.** La app le vuelve a poner el título y lo anota. Mientras está cerrada, el indicador de JW Library se apaga.
+- [ ] **Minimiza la principal.** El indicador sigue encendido y no aparece ningún aviso.
+- [ ] **Mueve la principal a la pantalla de las teles.** Sale un aviso en rojo que pide moverla a otra pantalla, y la app no le cambia el título. Al regresarla, el aviso desaparece.
+- [ ] **Cierra OBS y vuelve a abrirlo, con la principal visible y al frente.** La fuente de JW Library muestra la multimedia, en el proyector y en la escena con la imagen. Si OBS no toma ninguna, anota qué ventanas estaban minimizadas y guarda el registro de OBS.
+
 ---
 
 ## 4. Probar ventanas (Fase 3)
 
-En el panel **Probar ventanas**, elige la ventana multimedia de JW Library en "Ventana que se prueba":
+En el panel **Probar ventanas**, elige la ventana principal de Zoom en "Ventana que se prueba". La multimedia de JW Library solo se reconoce en la pantalla de las teles, así que con ella prueba únicamente **Poner encima**:
 - [ ] **Poner encima:** queda encima de las demás sin tomar el foco.
 - [ ] **Mover a las teles:** pasa al monitor externo.
 - [ ] **Regresar a su lugar:** vuelve exactamente a donde estaba.

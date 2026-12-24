@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::config::{Config, ObsConfig, ShortcutConfig, WindowPattern};
-use desk::Placement;
+use desk::{MediaWindow, Placement};
 use mock::MockSystem;
 use timer_guard::TimerGuard;
 
@@ -148,6 +148,7 @@ pub struct ObsMonitor {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptureTarget {
     pub title: String,
+    pub program: String,
     /// "El título debe coincidir", so it never takes another window of the same program.
     pub by_title: bool,
 }
@@ -186,6 +187,8 @@ pub trait Obs: Send + Sync {
     async fn open_projector(&self, scene: &str, monitor: u32) -> Result<()>;
     /// What a window capture looks for, or `None` if that source is something else. Only reads.
     async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>>;
+    /// Every window capture directly in a scene, with its name. Only reads.
+    async fn window_captures(&self, scene: &str) -> Result<Vec<(String, CaptureTarget)>>;
 }
 
 #[async_trait]
@@ -203,6 +206,8 @@ pub trait WindowManager: Send + Sync {
     async fn find(&self, pattern: &WindowPattern) -> Result<Option<WindowRef>>;
     /// Every one that matches, to know whether there is any doubt.
     async fn find_all(&self, pattern: &WindowPattern) -> Result<Vec<WindowRef>>;
+    /// The window of JW Library for the TVs. See `Desk::find_media`.
+    async fn find_media(&self, pattern: &WindowPattern, title: &str, tv: &Display) -> Result<Option<MediaWindow>>;
     async fn placement(&self, window: &WindowRef) -> Result<Placement>;
     /// The window that is seen on one screen.
     async fn topmost_on(&self, display: &Display) -> Result<Option<WindowRef>>;
@@ -211,7 +216,8 @@ pub trait WindowManager: Send + Sync {
     /// Moves a window to a screen, maximized and on top.
     async fn move_to(&self, window: &WindowRef, display: &Display, guard: &TimerGuard) -> Result<()>;
     async fn restore(&self, window: &WindowRef, placement: &Placement, guard: &TimerGuard) -> Result<()>;
-    /// Changes the title of a window. Only for the second one of Zoom.
+    /// Changes the title of a window, and of the one inside if it is a Store app. Only for the second
+    /// one of Zoom and the one of JW Library for the TVs.
     async fn rename(&self, window: &WindowRef, title: &str, guard: &TimerGuard) -> Result<()>;
     /// Asks a projector of OBS to close, as pressing Esc on it. Refuses unless, read again right
     /// before, it still matches `pattern` and covers `display`.

@@ -229,6 +229,8 @@
               <label>Clase de su barra<input bind:value={config.windows.zoomToolbarClass} /></label>
             {:else if key === "zoomSecond"}
               <label>Título que le pone la app<input bind:value={config.windows.zoomSecondTitle} /></label>
+            {:else if key === "jwMedia"}
+              <label>Título que le pone la app en las teles<input bind:value={config.windows.jwMediaTitle} /></label>
             {:else}
               <label>Título<input bind:value={config.windows[key].title} /></label>
             {/if}
@@ -240,6 +242,12 @@
               Las dos ventanas de la reunión son iguales, así que en ambas listas sirve cualquiera de las dos. La app
               sabe que la principal es la que tiene la barra de Zoom, y a la otra le pone este título para que OBS la
               distinga.
+            </p>
+          {:else if key === "jwMedia"}
+            <p class="muted hint">
+              Las dos ventanas de JW Library son iguales, así que en la lista sirve cualquiera de las dos. La app toma
+              como multimedia la única que está en la pantalla de las teles, con la principal en otra pantalla, y le
+              pone este título. En OBS, elige ese título en todas las fuentes que capturan JW Library.
             </p>
           {/if}
         {/each}

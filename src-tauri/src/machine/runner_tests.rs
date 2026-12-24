@@ -3,11 +3,14 @@
 use super::*;
 use crate::checks::CheckStatus;
 use crate::config::ShortcutConfig;
-use crate::platform::mock::{display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_OBS};
-use crate::platform::{Shortcuts, Source};
+use crate::platform::mock::{
+    display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
+    SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_OBS,
+};
+use crate::platform::{CaptureTarget, Shortcuts, Source};
 use crate::storage::test_dir;
 
-const JW: &str = "JW Library multimedia (simulado)";
+const JW: &str = SIMULATED_JW;
 const ZOOM: &str = "Zoom principal (simulado)";
 const SPEAKER_RENAMED: &str = "Zoom segunda (simulado) - Teles";
 /// What the projector shows on the TVs.
@@ -127,7 +130,7 @@ impl Lab {
     /// As it stays for the rest of the meeting: JW Library itself, without projector.
     fn assert_zoom_ended(&self) {
         assert_eq!(self.state(), AppState::ZoomEnded);
-        assert_eq!(self.on_tv(), JW);
+        assert!([JW, SIMULATED_JW_MEDIA_TITLE].contains(&self.on_tv().as_str()), "{}", self.on_tv());
         assert!(!self.system.simulator_state().projector_open);
         self.assert_calm();
     }
@@ -413,6 +416,7 @@ async fn the_system_check_reports_each_problem() {
             "Segunda ventana de Zoom",
             "Ventana multimedia de JW Library",
             "Capturas de Zoom en OBS",
+            "Capturas de JW Library en OBS",
         ]
     );
     let health = lab.engine.snapshot().health;
@@ -765,6 +769,7 @@ fn errors(lab: &Lab) -> usize {
 #[tokio::test(start_paused = true)]
 async fn the_second_zoom_window_keeps_its_title() {
     let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::JwOpen { on: false });
     lab.engine.refresh().await;
     let entry = lab.engine.snapshot().log[0].clone();
     assert!(entry.text.contains(SPEAKER_RENAMED) && entry.level == LogLevel::Ok, "{entry:?}");
@@ -815,6 +820,7 @@ async fn with_any_doubt_no_zoom_window_is_renamed() {
         let mut config = Config::simulated();
         edit(&mut config);
         let lab = Lab::with_config(config);
+        lab.system.simulate(SimulatorChange::JwOpen { on: false });
         lab.engine.refresh().await;
         assert_eq!(renames(&lab), 0, "{case}");
         let problem = title_problem(&lab);
@@ -838,7 +844,7 @@ async fn the_title_waits_until_a_sequence_ends() {
     tokio::join!(lab.run(Action::PutSpeaker), refresh);
     assert_eq!(renames(&lab), 0);
     lab.engine.refresh().await;
-    assert_eq!(renames(&lab), 1);
+    assert_eq!(renames(&lab), 2, "the one of Zoom and the one of JW Library");
 }
 
 #[tokio::test(start_paused = true)]
@@ -860,6 +866,139 @@ async fn the_system_check_looks_at_both_zoom_windows() {
     lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 0 }) });
     let (status, detail) = check("Segunda ventana de Zoom").await;
     assert!(status == CheckStatus::Problem && detail.contains("debe llamarse"), "{detail}");
+}
+
+fn jw_problem(lab: &Lab) -> Option<String> {
+    lab.engine.snapshot().jw_title_problem
+}
+
+/// Only JW Library is named in these tests.
+fn jw_lab() -> Lab {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    lab
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_jw_window_of_the_tvs_keeps_its_title() {
+    let lab = jw_lab();
+    lab.engine.refresh().await;
+    let entry = lab.engine.snapshot().log[0].clone();
+    assert!(entry.text.contains(&format!("«{JW}» y ahora «{SIMULATED_JW_MEDIA_TITLE}»")), "{entry:?}");
+    assert_eq!(entry.level, LogLevel::Ok);
+    lab.engine.refresh().await;
+    assert_eq!(renames(&lab), 1, "only when it is needed");
+
+    // Closed and opened again, it has the old one. Meanwhile, the main one alone is not a problem.
+    lab.system.simulate(SimulatorChange::JwOpen { on: false });
+    lab.engine.refresh().await;
+    assert_eq!((renames(&lab), jw_problem(&lab)), (0, None));
+    assert!(!lab.engine.snapshot().health.jw, "the main window is not the one for the TVs");
+    lab.system.simulate(SimulatorChange::JwOpen { on: true });
+    lab.system.edit_main_jw(|main| {
+        (main.minimized, main.program, main.inner) = (true, String::new(), None);
+    });
+    lab.engine.refresh().await;
+    assert_eq!((renames(&lab), errors(&lab)), (1, 0));
+    assert!(lab.engine.snapshot().health.jw);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_jw_title_that_cannot_be_set_is_shown_until_it_is_solved() {
+    for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
+        let lab = jw_lab();
+        for _ in 0..2 {
+            lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
+            lab.engine.refresh().await;
+            assert!(jw_problem(&lab).is_some(), "{kind:?}");
+            assert_eq!((errors(&lab), title_problem(&lab)), (1, None), "{kind:?}");
+        }
+        assert!(lab.engine.snapshot().allowed.contains(&Action::PutSpeaker), "it blocks nothing");
+        lab.engine.refresh().await;
+        assert_eq!(jw_problem(&lab), None, "{kind:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_any_doubt_no_jw_window_is_renamed_or_raised() {
+    let lab = jw_lab();
+    // Both on the TVs.
+    lab.system.edit_main_jw(|main| {
+        let area = display(4).area();
+        (main.frame, main.bounds, main.normal) = (area, area, area);
+    });
+    lab.engine.refresh().await;
+    assert_eq!(renames(&lab), 0);
+    assert!(jw_problem(&lab).unwrap().contains("Hay 2 ventanas"));
+    assert!(!lab.engine.snapshot().health.jw);
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, "Ventana multimedia de JW Library");
+    assert!(status == CheckStatus::Problem && detail.contains("mueve la principal"), "{detail}");
+    lab.run(Action::EndZoom).await;
+    assert!(matches!(lab.state(), AppState::Error { message, .. } if message.contains("Hay 2 ventanas")));
+    assert!(lab.changes_to_windows().iter().all(|change| change.what == "close_projector"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_settings_or_the_tvs_there_is_no_jw_title_to_warn_about() {
+    type Edit = fn(&mut Config);
+    let cases: [(&str, Edit); 2] = [
+        ("nothing was chosen yet", |c| c.windows.jw_media = Default::default()),
+        ("without a title to give", |c| c.windows.jw_media_title = " ".into()),
+    ];
+    for (case, edit) in cases {
+        let mut config = Config::simulated();
+        edit(&mut config);
+        let lab = Lab::with_config(config);
+        lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+        let items = lab.engine.check_system().await;
+        assert_eq!((renames(&lab), jw_problem(&lab)), (0, None), "{case}");
+        for label in ["Ventana multimedia de JW Library", "Capturas de JW Library en OBS"] {
+            let (status, detail) = lab.check(&items, label);
+            assert!(status == CheckStatus::Problem && detail.contains("Configuración"), "{case}: {detail}");
+        }
+    }
+    let lab = jw_lab();
+    lab.system.simulate(SimulatorChange::TvConnected { on: false });
+    lab.engine.refresh().await;
+    assert_eq!((renames(&lab), jw_problem(&lab)), (0, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_reads_what_each_jw_capture_looks_for() {
+    let label = "Capturas de JW Library en OBS";
+    let old = CaptureTarget { title: JW.into(), program: format!("{SIMULATED_JW}.exe"), by_title: true };
+
+    let lab = Lab::new();
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, label);
+    assert!(status == CheckStatus::Ok && detail.contains(SIMULATED_JW_MEDIA_TITLE), "{detail}");
+    assert!(!detail.contains("revísala"), "{detail}");
+    let (status, detail) = lab.check(&items, "Ventana multimedia de JW Library");
+    assert!(status == CheckStatus::Ok && detail.contains(SIMULATED_JW_MEDIA_TITLE), "{detail}");
+
+    // The one of the projector.
+    lab.system.edit_capture(SIMULATED_JW_SOURCE, |target| *target = old.clone());
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, label);
+    assert!(status == CheckStatus::Problem && detail.contains("debe buscar"), "{detail}");
+
+    // Another one, only in the scene that goes to Zoom with the image.
+    let lab = Lab::new();
+    lab.system.add_capture(SIMULATED_IMAGE_SCENE, "Imagen", old);
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, label);
+    assert!(status == CheckStatus::Problem && detail.contains("«Imagen»"), "{detail}");
+
+    // Captures of other programs in that scene do not matter, and one that is not seen is said.
+    let mut config = Config::simulated();
+    config.obs.image_scene = "Partes".into();
+    let lab = Lab::with_config(config);
+    let reloj = CaptureTarget { title: "Reloj".into(), program: "reloj.exe".into(), by_title: false };
+    lab.system.add_capture("Partes", "Reloj", reloj);
+    let items = lab.engine.check_system().await;
+    let (status, detail) = lab.check(&items, label);
+    assert!(status == CheckStatus::Ok && detail.contains("«Partes»") && detail.contains("revísala"), "{detail}");
 }
 
 /// Keys that were asked for, and one that another program already uses.
@@ -982,7 +1121,7 @@ async fn with_any_doubt_no_projector_is_opened_or_closed() {
     assert!(status == CheckStatus::Problem && detail.contains("pantalla 2"), "{detail}");
     lab.run(Action::EndZoom).await;
     lab.assert_zoom_ended();
-    assert_eq!(lab.engine.windows().await.unwrap().iter().filter(|window| window.display == Some(2)).count(), 2);
+    assert_eq!(lab.engine.windows().await.unwrap().iter().filter(|window| window.display == Some(2)).count(), 3);
 }
 
 #[tokio::test(start_paused = true)]

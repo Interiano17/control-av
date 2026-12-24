@@ -57,6 +57,12 @@
       </div>
     {/if}
 
+    {#if snapshot?.jwTitleProblem}
+      <div class="notice bad" role="alert">
+        No se pudo poner el título a la ventana multimedia de JW Library. {snapshot.jwTitleProblem}
+      </div>
+    {/if}
+
     {#if snapshot}
       {#if snapshot.update}
         <UpdateNotice {app} update={snapshot.update} />

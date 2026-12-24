@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::desk::{self, Area, Desk, Hands, Kept, OpenWindow};
+use super::desk::{self, Area, Desk, Hands, Kept, MediaWindow, OpenWindow};
 use super::zoom_menu::{self, MenuAction};
 use super::zoom_panel::{self, Kind, Node};
 use super::*;
@@ -107,6 +107,12 @@ const SECOND_WINDOW: u64 = 2;
 const MAIN_WINDOW: u64 = 3;
 const PANEL_WINDOW: u64 = 4;
 const PROJECTOR_WINDOW: u64 = 6;
+const JW_MAIN_WINDOW: u64 = 7;
+pub const SIMULATED_JW: &str = "JW Library (simulado)";
+/// The same one for both windows of JW Library, as in the real one.
+pub const SIMULATED_JW_CLASS: &str = "MarcoSimulado";
+pub const SIMULATED_JW_MEDIA_TITLE: &str = "JW Library (simulado) - Teles";
+pub const SIMULATED_IMAGE_SCENE: &str = "Audio y video";
 pub const SIMULATED_ZOOM: &str = "Zoom (simulado)";
 pub const SIMULATED_OBS: &str = "OBS (simulado)";
 pub const SIMULATED_PROJECTOR_SCENE: &str = "Teles";
@@ -121,7 +127,13 @@ pub const SIMULATED_TOOLBAR_CLASS: &str = "BarraSimulada";
 const OVERHANG: i32 = 8;
 
 fn jw_window() -> OpenWindow {
-    full_screen(JW_WINDOW, "JW Library multimedia (simulado)", "JW Library (simulado)", TV)
+    store_app(full_screen(JW_WINDOW, SIMULATED_JW, SIMULATED_JW, TV))
+}
+
+/// A frame with the window of the app inside, and the same title in both.
+pub fn store_app(window: OpenWindow) -> OpenWindow {
+    let inner = Some(WindowRef { id: window.id + 100, title: window.title.clone() });
+    OpenWindow { class_name: SIMULATED_JW_CLASS.into(), inner, ..window }
 }
 
 fn second_window() -> OpenWindow {
@@ -172,6 +184,7 @@ pub fn floating(id: u64, title: &str, program: &str, area: Area) -> OpenWindow {
         topmost: false,
         overlay: false,
         own: false,
+        inner: None,
     }
 }
 
@@ -227,6 +240,10 @@ impl Hands for Desk {
     }
 
     fn set_title(&mut self, id: u64, title: &str) -> Result<()> {
+        if let Some(inner) = self.windows.iter_mut().filter_map(|window| window.inner.as_mut()).find(|it| it.id == id) {
+            inner.title = title.into();
+            return Ok(());
+        }
         let index = self.position(id)?;
         self.windows[index].title = title.into();
         Ok(())
@@ -259,12 +276,13 @@ impl MockSystem {
         let on = |index: u32, x: i32| Area { x: display(index).x + x, y: 80, width: 900, height: 700 };
         let item =
             |source: &str, shown: bool| Item { scene: SIMULATED_PROJECTOR_SCENE.into(), source: source.into(), shown };
-        let capture = |title: &str| CaptureTarget { title: title.into(), by_title: true };
+        let capture =
+            |title: &str, program: &str| CaptureTarget { title: title.into(), program: program.into(), by_title: true };
         Arc::new(Self {
             delay,
             world: Mutex::new(World {
                 obs_connected: true,
-                scenes: ["Discursante", "Audio y video", "Lector", "Partes", SIMULATED_PROJECTOR_SCENE]
+                scenes: ["Discursante", SIMULATED_IMAGE_SCENE, "Lector", "Partes", SIMULATED_PROJECTOR_SCENE]
                     .map(String::from)
                     .to_vec(),
                 scene: "Discursante".into(),
@@ -272,10 +290,12 @@ impl MockSystem {
                     item(SIMULATED_JW_SOURCE, true),
                     item(SIMULATED_SPEAKER_SOURCE, false),
                     item(SIMULATED_ASSIGNMENT_SOURCE, false),
+                    Item { scene: SIMULATED_IMAGE_SCENE.into(), ..item(SIMULATED_JW_SOURCE, true) },
                 ],
                 captures: vec![
-                    (SIMULATED_SPEAKER_SOURCE.into(), capture("Zoom segunda (simulado) - Teles")),
-                    (SIMULATED_ASSIGNMENT_SOURCE.into(), capture("Zoom principal (simulado)")),
+                    (SIMULATED_JW_SOURCE.into(), capture(SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW)),
+                    (SIMULATED_SPEAKER_SOURCE.into(), capture("Zoom segunda (simulado) - Teles", SIMULATED_ZOOM)),
+                    (SIMULATED_ASSIGNMENT_SOURCE.into(), capture("Zoom principal (simulado)", SIMULATED_ZOOM)),
                 ],
                 projected: Some(SIMULATED_PROJECTOR_SCENE.into()),
                 desk: Desk {
@@ -286,6 +306,7 @@ impl MockSystem {
                         second_window(),
                         meeting(floating(MAIN_WINDOW, "Zoom principal (simulado)", SIMULATED_ZOOM, on(1, 40))),
                         floating(PANEL_WINDOW, "Participantes (simulado)", SIMULATED_ZOOM, on(2, 900)),
+                        store_app(floating(JW_MAIN_WINDOW, SIMULATED_JW, SIMULATED_JW, on(2, 40))),
                         full_screen(5, "Timer (simulado)", "Timer (simulado)", 3),
                     ],
                     owned: vec![(MAIN_WINDOW, SIMULATED_TOOLBAR_CLASS.into())],
@@ -428,6 +449,26 @@ impl MockSystem {
     #[cfg(test)]
     pub fn open_window(&self, window: OpenWindow) {
         self.world().desk.windows.insert(0, window);
+    }
+
+    /// Minimized, a real one loses its program and the window inside.
+    #[cfg(test)]
+    pub fn edit_main_jw(&self, edit: impl FnOnce(&mut OpenWindow)) {
+        edit(self.world().desk.windows.iter_mut().find(|window| window.id == JW_MAIN_WINDOW).unwrap());
+    }
+
+    /// The capture of a source, to choose another window in it.
+    #[cfg(test)]
+    pub fn edit_capture(&self, source: &str, edit: impl FnOnce(&mut CaptureTarget)) {
+        edit(&mut self.world().captures.iter_mut().find(|(name, _)| name == source).unwrap().1);
+    }
+
+    /// A source in another scene, like one more capture of JW Library.
+    #[cfg(test)]
+    pub fn add_capture(&self, scene: &str, source: &str, target: CaptureTarget) {
+        let mut world = self.world();
+        world.items.push(Item { scene: scene.into(), source: source.into(), shown: true });
+        world.captures.push((source.into(), target));
     }
 
     /// Puts the participants panel somewhere else, or minimizes it.
@@ -705,6 +746,13 @@ impl Obs for MockSystem {
         }
         Err(PlatformError::Other(format!("OBS no tiene una fuente llamada \"{source}\".")))
     }
+
+    async fn window_captures(&self, scene: &str) -> Result<Vec<(String, CaptureTarget)>> {
+        let world = self.world();
+        world.obs()?;
+        let here = |name: &str| world.items.iter().any(|item| item.scene == scene && item.source == name);
+        Ok(world.captures.iter().filter(|(name, _)| here(name)).cloned().collect())
+    }
 }
 
 #[async_trait]
@@ -726,6 +774,10 @@ impl WindowManager for MockSystem {
 
     async fn find_all(&self, pattern: &WindowPattern) -> Result<Vec<WindowRef>> {
         Ok(self.world().desk.find_all(pattern))
+    }
+
+    async fn find_media(&self, pattern: &WindowPattern, title: &str, tv: &Display) -> Result<Option<MediaWindow>> {
+        self.world().desk.find_media(pattern, title, tv)
     }
 
     async fn placement(&self, window: &WindowRef) -> Result<Placement> {

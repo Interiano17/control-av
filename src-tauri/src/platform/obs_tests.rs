@@ -227,20 +227,24 @@ async fn reads_which_window_a_capture_looks_for() {
     let (config, _task) = FakeObs::default().start().await;
     let obs = ObsWebSocket::default();
     obs.connect(&config).await.unwrap();
-    let zoom = CaptureTarget { title: "Zoom Reunión - Teles".into(), by_title: true };
-    assert_eq!(obs.window_capture("Zoom 2").await, Ok(Some(zoom)));
+    let zoom = CaptureTarget { title: "Zoom Reunión - Teles".into(), program: "Zoom.exe".into(), by_title: true };
+    assert_eq!(obs.window_capture("Zoom 2").await, Ok(Some(zoom.clone())));
     assert_eq!(obs.window_capture("Cámara").await, Ok(None));
+    // The other sources of the scene are not window captures.
+    assert_eq!(obs.window_captures("Teles").await, Ok(vec![("Zoom 2".to_string(), zoom)]));
 }
 
 #[test]
 fn a_window_capture_is_read_as_obs_writes_it() {
     let read = |settings: Value| capture_target(WINDOW_CAPTURE, &settings);
-    let target = |title: &str, by_title| Some(CaptureTarget { title: title.into(), by_title });
-    assert_eq!(read(json!({ "window": "A#3A B#22:Clase:a.exe", "priority": 1 })), target("A: B#", true));
+    let target = |title: &str, program: &str, by_title| {
+        Some(CaptureTarget { title: title.into(), program: program.into(), by_title })
+    };
+    assert_eq!(read(json!({ "window": "A#3A B#22:Clase:a.exe", "priority": 1 })), target("A: B#", "a.exe", true));
     // OBS leaves out what was never changed: the class decides.
-    assert_eq!(read(json!({ "window": "Zoom:Clase:Zoom.exe" })), target("Zoom", false));
-    assert_eq!(read(json!({ "window": "Zoom:Clase:Zoom.exe", "priority": 2 })), target("Zoom", false));
-    assert_eq!(read(json!({})), target("", false), "no window chosen yet");
+    assert_eq!(read(json!({ "window": "Zoom:Clase:Zoom.exe" })), target("Zoom", "Zoom.exe", false));
+    assert_eq!(read(json!({ "window": "Zoom:Clase:Zoom.exe", "priority": 2 })), target("Zoom", "Zoom.exe", false));
+    assert_eq!(read(json!({})), target("", "", false), "no window chosen yet");
     assert_eq!(capture_target("game_capture", &json!({ "window": "Zoom:Clase:Zoom.exe" })), None);
 }
 

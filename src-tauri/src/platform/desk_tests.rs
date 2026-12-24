@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::config::{Config, Owns};
-use crate::platform::mock::{display, floating, full_screen};
+use crate::platform::mock::{display, floating, full_screen, store_app};
 
 const TIMER: u32 = 3;
 const TV: u32 = 4;
@@ -484,6 +484,94 @@ fn equal_windows_are_told_apart_by_the_toolbar() {
     lab.desk.get_mut().owned.clear();
     assert_eq!(find(&lab, true), Ok(None));
     assert!(matches!(find(&lab, false), Err(PlatformError::SeveralWindows { count: 2, .. })));
+}
+
+const JW_MAIN: u64 = 7;
+const TELES: &str = "JW Library - Teles";
+
+/// Both windows of JW Library as Windows shows them: equal, one on the TVs and the other elsewhere.
+fn jw_lab() -> Lab {
+    let mut lab = Lab::new();
+    let equal = |window| OpenWindow { class_name: "ApplicationFrameWindow".into(), ..store_app(window) };
+    let windows = &mut lab.desk.get_mut().windows;
+    windows.retain(|window| window.id != JW);
+    windows.push(equal(floating(JW_MAIN, "JW Library", "JWLibrary", at(2, 40))));
+    windows.push(equal(full_screen(JW, "JW Library", "JWLibrary", TV)));
+    lab
+}
+
+/// What Windows says of a minimized one: no program and nothing inside.
+fn minimize(window: &mut OpenWindow) {
+    (window.minimized, window.program, window.inner) = (true, String::new(), None);
+}
+
+fn find_media(lab: &Lab, chosen_title: &str) -> Result<Option<u64>> {
+    let pattern = WindowPattern {
+        title: chosen_title.into(),
+        process: "JWLibrary".into(),
+        class_name: "ApplicationFrameWindow".into(),
+        owns: None,
+    };
+    lab.desk.borrow().find_media(&pattern, TELES, &display(TV)).map(|found| found.map(|media| media.window.id))
+}
+
+#[test]
+fn the_jw_window_for_the_tvs_is_the_only_one_on_them() {
+    type Edit = fn(&mut Lab);
+    type Expected = std::result::Result<Option<u64>, &'static str>;
+    let cases: [(&str, Edit, Expected); 11] = [
+        ("one on each screen", |_| {}, Ok(Some(JW))),
+        ("the main one minimized", |lab| lab.window(JW_MAIN, minimize), Ok(Some(JW))),
+        ("already with its title", |lab| lab.window(JW, |jw| jw.title = TELES.into()), Ok(Some(JW))),
+        ("not on the TVs", |lab| lab.window(JW, |jw| jw.frame = at(1, 0)), Ok(None)),
+        ("minimized itself", |lab| lab.window(JW, minimize), Ok(None)),
+        ("closed", |lab| lab.desk.get_mut().windows.retain(|window| window.id != JW), Ok(None)),
+        ("both on the TVs", |lab| lab.window(JW_MAIN, |main| main.bounds = at(TV, 0)), Err("Hay 2 ventanas")),
+        (
+            "only one, on the TVs",
+            |lab| lab.desk.get_mut().windows.retain(|window| window.id != JW_MAIN),
+            Err("Solo hay una"),
+        ),
+        ("swapped after naming it", |lab| lab.window(JW_MAIN, |main| main.title = TELES.into()), Err("ya se llama")),
+        (
+            "another Store app minimized is not the main one",
+            |lab| {
+                lab.window(JW_MAIN, minimize);
+                lab.window(JW_MAIN, |other| other.title = "Calculadora".into());
+            },
+            Err("Solo hay una"),
+        ),
+        ("the TVs are off", |lab| lab.desk.get_mut().displays.retain(|screen| screen.index != TV), Err("conectada")),
+    ];
+    for (case, edit, expected) in cases {
+        // Whichever title it had when it was chosen in Settings.
+        for chosen in ["JW Library", TELES] {
+            let mut lab = jw_lab();
+            edit(&mut lab);
+            match (find_media(&lab, chosen), &expected) {
+                (Err(error), Err(part)) => assert!(error.to_string().contains(part), "{case}: {error}"),
+                (found, expected) => assert_eq!(found.ok(), expected.ok(), "{case}, {chosen}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_store_app_gets_the_title_in_its_frame_and_inside() {
+    let mut lab = jw_lab();
+    let before = lab.open(JW_MAIN);
+    lab.rename(JW).unwrap();
+    let inner = JW + 100;
+    assert_eq!(lab.changes, [("title", JW), ("title", inner)]);
+    let renamed = lab.open(JW);
+    assert_eq!((renamed.title.as_str(), renamed.inner.unwrap().title.as_str()), ("Nuevo", "Nuevo"));
+    assert_eq!(lab.open(JW_MAIN), before);
+
+    // The window inside belongs to another program, which may be the frozen one.
+    let mut lab = jw_lab();
+    lab.stuck = vec![inner];
+    assert!(lab.rename(JW).is_err());
+    assert_eq!(lab.changes, [("title", JW)]);
 }
 
 #[test]

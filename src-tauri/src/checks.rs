@@ -8,10 +8,13 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::config::{Config, TvSource, WindowPattern, WindowRole, ZoomWindow};
+use crate::machine::jw_windows::{media_window, JW_MEDIA_MISSING};
 use crate::machine::sequences::{own_participant, within, Context};
 use crate::machine::zoom_windows::second_window;
 use crate::platform::timer_guard::{same_program, TimerGuard};
-use crate::platform::{Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController, ZoomUse};
+use crate::platform::{
+    CaptureTarget, Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController, ZoomUse,
+};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -53,12 +56,8 @@ pub struct Health {
 }
 
 pub async fn health(platform: &Platform, config: &Config) -> Health {
-    let jw = async {
-        if config.windows.jw_media.is_empty() {
-            return Ok(false);
-        }
-        Ok(platform.windows.find(&config.windows.jw_media).await?.is_some())
-    };
+    // Only the one for the TVs counts, not the main one.
+    let jw = async { Ok(media_window(platform, config).await?.is_some()) };
     let zoom = async {
         match &platform.zoom {
             Some(zoom) => Some(within(LIMIT, zoom.in_meeting(config)).await.unwrap_or(false)),
@@ -189,22 +188,51 @@ async fn check_zoom_captures(platform: &Platform, config: &Config) -> Result<Str
     }
     let mut found = vec![];
     for (source, title) in wanted {
-        match platform.obs.window_capture(source).await? {
-            None => return other(format!("La fuente «{source}» no es una captura de ventana.")),
-            Some(target) if !target.by_title => {
-                return other(format!(
-                    "En la fuente «{source}» de OBS, elige «El título debe coincidir» en «Coincidencia de ventana»."
-                ));
-            }
-            // OBS does not mind uppercase.
-            Some(target) if target.title.to_lowercase() != title.to_lowercase() => {
-                return other(format!(
-                    "La fuente «{source}» busca la ventana «{}» y debe buscar «{title}». Elígela otra vez en OBS.",
-                    target.title
-                ));
-            }
-            Some(_) => found.push(format!("«{source}» busca «{title}»")),
+        found.push(check_capture(source, platform.obs.window_capture(source).await?, &title)?);
+    }
+    Ok(found.join(", "))
+}
+
+/// A window capture that looks for exactly this title.
+fn check_capture(source: &str, target: Option<CaptureTarget>, title: &str) -> Result<String> {
+    match target {
+        None => other(format!("La fuente «{source}» no es una captura de ventana.")),
+        Some(target) if !target.by_title => other(format!(
+            "En la fuente «{source}» de OBS, elige «El título debe coincidir» en «Coincidencia de ventana»."
+        )),
+        // OBS does not mind uppercase.
+        Some(target) if target.title.to_lowercase() != title.to_lowercase() => other(format!(
+            "La fuente «{source}» busca la ventana «{}» y debe buscar «{title}». Elígela otra vez en OBS.",
+            target.title
+        )),
+        Some(_) => Ok(format!("«{source}» busca «{title}»")),
+    }
+}
+
+/// The captures of JW Library look for the title of the one on the TVs, also in the scene that goes to
+/// Zoom with the image. With the old title they would show the main window.
+async fn check_jw_captures(platform: &Platform, config: &Config) -> Result<String> {
+    let windows = &config.windows;
+    let (source, title) = (config.obs.sources.get(TvSource::JwLibrary), windows.jw_media_title.trim());
+    let scene = config.obs.image_scene.trim();
+    if source.is_empty() || title.is_empty() || scene.is_empty() || !windows.knows_jw_library() {
+        return other(
+            "Falta elegir en Configuración la fuente de JW Library, la escena con la imagen, o la ventana multimedia y su título.",
+        );
+    }
+    let mut found = vec![check_capture(source, platform.obs.window_capture(source).await?, title)?];
+    let mut in_image_scene = false;
+    for (name, target) in platform.obs.window_captures(scene).await? {
+        if name == source {
+            in_image_scene = true;
+        } else if same_program(&target.program, &windows.jw_media.process) {
+            in_image_scene = true;
+            found.push(check_capture(&name, Some(target), title)?);
         }
+    }
+    // It may be inside a group or another scene, where the app does not look.
+    if !in_image_scene {
+        found.push(format!("en la escena «{scene}» no se ve ninguna captura de JW Library: revísala en OBS"));
     }
     Ok(found.join(", "))
 }
@@ -230,6 +258,22 @@ async fn check_window(
         return Err(PlatformError::Other(format!("Está abierta, pero debe estar en {place} (pantalla {display}).")));
     }
     Ok(format!("En {place}"))
+}
+
+/// The one for the TVs, with the title that OBS looks for.
+async fn check_jw_window(platform: &Platform, config: &Config) -> Result<String> {
+    let title = config.windows.jw_media_title.trim();
+    if title.is_empty() {
+        return other("Falta indicar en Configuración el título para la ventana multimedia de JW Library.");
+    }
+    match media_window(platform, config).await? {
+        None => other(JW_MEDIA_MISSING),
+        Some(media) if media.has_title(title) => Ok(format!("En las teles, con el título «{title}»")),
+        Some(media) => other(format!(
+            "Se llama «{}» y debe llamarse «{title}», para que OBS la distinga. La app se lo pone sola; si no lo logra, el registro dice por qué.",
+            media.title_without(title)
+        )),
+    }
 }
 
 async fn check_main_zoom_window(platform: &Platform, config: &Config) -> Result<String> {
@@ -356,7 +400,6 @@ async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
 }
 
 pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem> {
-    let (windows, displays) = (&config.windows, &config.displays);
     let sources = platform.sources;
     let missing = config.missing(platform.zoom_use());
     let settings = if missing.is_empty() {
@@ -398,7 +441,6 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
             by_hand("Nuestra cámara en Zoom", "Mira en Zoom que esté encendida."),
         ]);
     }
-    let jw = check_window(platform, &windows.jw_media, |all| displays.find_tv(all), "las teles", "No está abierta.");
     items.extend([
         item(
             "Ventana principal de Zoom",
@@ -410,8 +452,13 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
             sources.windows,
             within(LIMIT, check_second_zoom_window(platform, config)).await,
         ),
-        item("Ventana multimedia de JW Library", sources.windows, within(LIMIT, jw).await),
+        item(
+            "Ventana multimedia de JW Library",
+            sources.windows,
+            within(LIMIT, check_jw_window(platform, config)).await,
+        ),
         item("Capturas de Zoom en OBS", sources.obs, within(LIMIT, check_zoom_captures(platform, config)).await),
+        item("Capturas de JW Library en OBS", sources.obs, within(LIMIT, check_jw_captures(platform, config)).await),
     ]);
     items
 }
