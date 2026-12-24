@@ -204,7 +204,13 @@ test("real and simulated parts are told apart", async () => {
 
 test("the trial app warns that it controls the real windows", async () => {
   await open({ sources: { obs: "real", displays: "real", windows: "real", zoom: "byHand" } });
-  expect(screen.getByText(/VERSIÓN DE PRUEBA: controla OBS y las ventanas de verdad/)).toBeInTheDocument();
+  expect(screen.getByText(/controla OBS y las ventanas de verdad. Zoom se hace a mano/)).toBeInTheDocument();
+});
+
+test("the trial app on Windows says that it also controls Zoom", async () => {
+  await open({ sources: { obs: "real", displays: "real", windows: "real", zoom: "real" } });
+  expect(screen.getByText("VERSIÓN DE PRUEBA: controla OBS, las ventanas y Zoom de verdad.")).toBeInTheDocument();
+  expect(screen.queryByText(/a mano/)).not.toBeInTheDocument();
 });
 
 test("what is left in Zoom is shown until confirmed, without blocking", async () => {

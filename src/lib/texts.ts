@@ -24,7 +24,10 @@ export const windowRoles: [WindowRole, string][] = [
 export const sourceNotes: Record<Source, string | null> = { real: null, simulated: "simulado", byHand: "a mano" };
 
 /** What the volunteer must know about this build before pressing anything. */
-export function banner({ obs, windows }: Sources): { kind: "simulated" | "mixed" | "trial"; text: string } {
+export function banner({ obs, windows, zoom }: Sources): { kind: "simulated" | "mixed" | "trial"; text: string } {
+  if (windows === "real" && zoom === "real") {
+    return { kind: "trial", text: "VERSIÓN DE PRUEBA: controla OBS, las ventanas y Zoom de verdad." };
+  }
   if (windows === "real") {
     return { kind: "trial", text: "VERSIÓN DE PRUEBA: controla OBS y las ventanas de verdad. Zoom se hace a mano." };
   }
