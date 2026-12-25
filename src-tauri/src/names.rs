@@ -42,8 +42,10 @@ impl From<&Participant> for Candidate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SlotStatus {
+    /// The list of Zoom has not been read yet.
+    Searching,
     NotFound,
-    /// Not among the rows of the panel in sight, and there are more.
+    /// Not seen, and the whole list could not be seen either.
     OutOfSight,
     /// The volunteer has to choose. The app never guesses.
     Ambiguous {
@@ -73,6 +75,10 @@ pub struct Slot {
 }
 
 impl Slot {
+    pub fn searching(name: &str) -> Self {
+        Self { name: name.into(), status: SlotStatus::Searching }
+    }
+
     pub fn ready(&self) -> Option<&Candidate> {
         match &self.status {
             SlotStatus::Ready { participant } => Some(participant),

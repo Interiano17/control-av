@@ -18,10 +18,12 @@ use crate::config::{Config, ConfigFile, WindowRole};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
 use crate::platform::{Display, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
 
+mod preparing;
 mod updates;
 pub mod window_test;
 pub mod zoom_test;
 
+use preparing::{slots_for, Roster};
 use updates::{PendingUpdate, UpdateOffer, UpdateStage};
 
 const LOG_LIMIT: usize = 100;
@@ -84,6 +86,10 @@ struct Inner {
     names: Vec<String>,
     chosen: Vec<Option<String>>,
     slots: Vec<Slot>,
+    /// Who was in the meeting the last time it was read, while preparing.
+    people: ParticipantList,
+    /// Goes up with each "Preparar".
+    preparation: u64,
     /// People in the assignment that was started, until everything is back to normal.
     live: Vec<Candidate>,
     saved_assignments: Vec<Vec<String>>,
@@ -129,6 +135,10 @@ pub struct Engine {
     tested: window_test::Moved,
     /// Held while the second Zoom window gets its title.
     naming: tokio::sync::Mutex<()>,
+    /// Who is in the meeting, while an assignment is prepared in a big one. Held while reading it.
+    roster: tokio::sync::Mutex<Option<Roster>>,
+    /// A button was pressed, so whatever was moving the list of Zoom stops.
+    interrupt: tokio::sync::Notify,
     inner: Mutex<Inner>,
     emitting: Mutex<()>,
     notify: Box<dyn Fn(Snapshot) + Send + Sync>,
@@ -187,12 +197,16 @@ impl Engine {
             assignments,
             tested: Arc::default(),
             naming: tokio::sync::Mutex::default(),
+            roster: tokio::sync::Mutex::default(),
+            interrupt: tokio::sync::Notify::new(),
             inner: Mutex::new(Inner {
                 state: AppState::Idle,
                 running: None,
                 names: vec![],
                 chosen: vec![],
                 slots: vec![],
+                people: ParticipantList::default(),
+                preparation: 0,
                 live: vec![],
                 saved_assignments,
                 health: Health::default(),
@@ -260,7 +274,9 @@ impl Engine {
         let names = clean_names(names)?;
         self.run_with(Action::PrepareAssignment, |inner| {
             inner.chosen = vec![None; names.len()];
-            inner.slots = resolve(&names, &[], &[]);
+            inner.slots = names.iter().map(|name| Slot::searching(name)).collect();
+            inner.people = ParticipantList::default();
+            inner.preparation += 1;
             inner.names = names;
         })
         .await?;
@@ -299,6 +315,7 @@ impl Engine {
             }
             (target, context, plan, labels, by_hand)
         };
+        self.interrupt.notify_waiters();
 
         for (index, step) in plan.into_iter().enumerate() {
             self.inner().running = Some(RunningStep {
@@ -358,55 +375,44 @@ impl Engine {
     }
 
     pub async fn choose(&self, slot: usize, participant_id: String) -> Result<(), String> {
-        match self.inner().chosen.get_mut(slot) {
-            Some(chosen) => *chosen = Some(participant_id),
-            None => return Err("Esa persona ya no está en la asignación.".into()),
+        {
+            let mut inner = self.inner();
+            match inner.chosen.get_mut(slot) {
+                Some(chosen) => *chosen = Some(participant_id),
+                None => return Err("Esa persona ya no está en la asignación.".into()),
+            }
+            inner.slots = slots_for(&inner.names, &inner.chosen, &inner.people);
         }
-        self.refresh().await;
+        self.emit();
         Ok(())
     }
 
     /// Reads connections and cameras. Called on a timer; the only thing it changes outside the app is
     /// the title of the second Zoom window and of the one of JW Library for the TVs.
     pub async fn refresh(&self) {
-        let (config, names, preparing) = {
+        let config = {
             let inner = self.inner();
             if inner.running.is_some() {
                 return;
             }
-            (inner.config.clone(), inner.names.clone(), inner.state == AppState::AssignmentPreparing)
+            inner.config.clone()
         };
         let health = checks::health(&self.platform, &config).await;
-        // If Zoom cannot be read nobody counts as ready, so the assignment cannot start.
-        let participants = match &self.platform.zoom {
-            Some(zoom) if preparing => within(READ_LIMIT, zoom.participants(&config)).await.unwrap_or_default(),
-            _ => ParticipantList::default(),
-        };
-
         let changed = {
             let mut inner = self.inner();
-            let mut changed = inner.health != health;
+            let changed = inner.health != health;
             match (inner.health.obs, health.obs) {
                 (false, true) => inner.add_log(LogLevel::Info, "OBS conectado"),
                 (true, false) => inner.add_log(LogLevel::Error, "Se perdió la conexión con OBS"),
                 _ => {}
             }
             inner.health = health;
-            // The state may have moved on while reading.
-            let still_preparing = inner.state == AppState::AssignmentPreparing && inner.running.is_none();
-            if preparing && still_preparing && inner.names == names {
-                let mut slots = resolve(&names, &inner.chosen, &participants.people);
-                if !participants.complete() {
-                    doubt_absences(&mut slots);
-                }
-                changed |= inner.slots != slots;
-                inner.slots = slots;
-            }
             changed
         };
         if changed {
             self.emit();
         }
+        self.refresh_slots().await;
         self.name_windows().await;
         self.refresh_update().await;
     }

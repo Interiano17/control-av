@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::sequences::{act_and_verify, within};
+use super::sequences::{act_and_verify, within, Limits};
 use crate::config::{Config, WindowPattern, WindowRole, WindowsConfig};
 use crate::platform::timer_guard::{same_program, TimerGuard};
 use crate::platform::{Platform, PlatformError, Result, WindowRef};
@@ -84,6 +84,6 @@ pub async fn name_second_window(platform: &Platform, config: &Config) -> std::re
         platform.windows.rename(&window, title, &guard).await
     };
     let verify = || async { Ok(read().await?.is_some_and(|now| now.id == window.id && now.title == title)) };
-    act_and_verify(&config.timing, act, verify).await?;
+    act_and_verify(Limits::new(&config.timing, false), act, verify).await?;
     Ok(Some(window.title))
 }

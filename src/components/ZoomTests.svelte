@@ -19,7 +19,7 @@
   /** The app never acts on someone it doubts. */
   const usable = $derived(reading?.participants.filter((person) => person.doubt == null) ?? []);
 
-  const hidden = $derived(Math.max(0, (reading?.total ?? 0) - (reading?.participants.length ?? 0)));
+  const count = $derived(reading?.participants.length ?? 0);
 
   async function read() {
     busy = true;
@@ -50,7 +50,8 @@
 <details>
   <summary>Probar Zoom (solo en la versión de pruebas)</summary>
   <p class="muted">
-    Lee el panel de participantes y muestra lo que la app entiende. Después puedes probar el menú de una persona: cada
+    Lee el panel de participantes y muestra lo que la app entiende. Si no caben todos, la lista se mueve sola: no la toques
+    mientras lee. Después puedes probar el menú de una persona: cada
     prueba abre su menú y lo comprueba abriéndolo otra vez. Funciona cuando el estado es «Todo normal». El panel debe
     estar separado y fuera de las teles y del timer.
   </p>
@@ -60,13 +61,15 @@
     <p class="bad" role="status">Zoom no está en una reunión.</p>
   {:else if reading}
     <p role="status">
-      {reading.participants.length}{hidden > 0 ? ` de ${reading.total}` : ""}
-      {reading.participants.length === 1 && hidden === 0 ? "participante" : "participantes"}, leídos en {seconds(
+      {count}{(reading.total ?? 0) > count ? ` de ${reading.total}` : ""}
+      {count === 1 && reading.complete ? "participante" : "participantes"}, leídos en {seconds(
         reading.milliseconds,
       )} s.
     </p>
-    {#if hidden > 0}
-      <p class="muted">Zoom solo le muestra a la app las filas que están a la vista en el panel.</p>
+    {#if !reading.complete}
+      <p class="bad" role="alert">
+        La app no pudo asegurar que vio a todos. Puede faltar alguien, o la lista cambió mientras la recorría.
+      </p>
     {/if}
     <table>
       <thead>

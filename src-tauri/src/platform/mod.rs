@@ -14,6 +14,7 @@ use crate::config::{Config, ObsConfig, ShortcutConfig, WindowPattern};
 use desk::{MediaWindow, Placement};
 use mock::MockSystem;
 use timer_guard::TimerGuard;
+use zoom_search::Wanted;
 
 pub mod desk;
 pub mod mock;
@@ -26,6 +27,7 @@ pub mod timer_guard;
 mod windows;
 pub mod zoom_menu;
 pub mod zoom_panel;
+pub mod zoom_search;
 
 /// Where the answers of each part come from, so the interface never passes one off as another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -94,7 +96,8 @@ pub enum PlatformError {
     NotInMeeting,
     #[error("No se encontró a {0} en la reunión.")]
     ParticipantNotFound(String),
-    #[error("{0} no se ve en el panel de participantes de Zoom. La app solo ve a quienes están a la vista: desplaza la lista hasta que aparezca.")]
+    /// The whole list could not be seen, so nobody knows whether they are in the meeting.
+    #[error("{0} no se ve en el panel de participantes de Zoom. La app recorrió la lista y no pudo asegurar si está en la reunión. Búscalo a mano.")]
     ParticipantOutOfSight(String),
     #[error("{0} tiene la cámara apagada. Zoom solo puede destacar a alguien con la cámara encendida.")]
     CameraOff(String),
@@ -175,12 +178,14 @@ pub struct ParticipantList {
     pub people: Vec<Participant>,
     /// How many Zoom says there are, or `None` if it is not known.
     pub total: Option<usize>,
+    /// The list was gone through and it kept changing, so somebody may be missing from it.
+    pub unsure: bool,
 }
 
 impl ParticipantList {
     /// Only then somebody who is not in it is not in the meeting.
     pub fn complete(&self) -> bool {
-        self.total.is_some_and(|total| self.people.len() >= total)
+        !self.unsure && self.total.is_some_and(|total| self.people.len() >= total)
     }
 }
 
@@ -261,14 +266,16 @@ pub trait WindowManager: Send + Sync {
 pub trait ZoomController: Send + Sync {
     /// `false` also when Zoom is closed. An error means it could not be known.
     async fn in_meeting(&self, config: &Config) -> Result<bool>;
-    /// Reads the participants panel, and refuses if it is on the screen of the TVs or of the timer
-    /// (`zoom_panel::locate`).
+    /// Reads the rows of the participants panel that are in sight, without moving anything. Refuses if
+    /// it is on the screen of the TVs or of the timer (`zoom_panel::locate`), like everything below.
     async fn participants(&self, config: &Config) -> Result<ParticipantList>;
+    /// Moves the list, only if it is needed, until `wanted` is in sight (`zoom_search::search`).
+    async fn search(&self, config: &Config, wanted: &Wanted) -> Result<ParticipantList>;
     /// Whether one person is spotlighted. The list does not say it: the real one opens the menu of
     /// that person, reads it and closes it without choosing anything.
     ///
-    /// This and the actions below read the panel again first, refuse with it on the TVs or the timer,
-    /// and never act on a person with a doubt.
+    /// This and the actions below look for the person in the panel again first, and never act on
+    /// somebody with a doubt. `ParticipantNotFound` means that they are not in the meeting.
     async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool>;
     /// Spotlights one person and replaces any other spotlight. Nothing to do if already spotlighted.
     async fn spotlight(&self, config: &Config, id: &str) -> Result<()>;

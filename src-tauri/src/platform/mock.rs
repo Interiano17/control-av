@@ -11,6 +11,7 @@ use specta::Type;
 use super::desk::{self, Area, Desk, Hands, Kept, MediaWindow, OpenWindow};
 use super::zoom_menu::{self, MenuAction};
 use super::zoom_panel::{self, Kind, Node};
+use super::zoom_search::{self, Memory, Panel};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -61,6 +62,10 @@ struct World {
     participants: Vec<Participant>,
     /// How many rows of the panel are in sight. The rest are not read, as in the real one.
     in_sight: usize,
+    /// The first row in sight.
+    first_row: usize,
+    /// Whether the wheel moves the list.
+    wheel_works: bool,
     /// Who is spotlighted, in the order it happened.
     spotlights: Vec<String>,
     fault: Option<Fault>,
@@ -324,6 +329,8 @@ impl MockSystem {
                     person("maria", "Hna. María Torres", false),
                 ],
                 in_sight: usize::MAX,
+                first_row: 0,
+                wheel_works: true,
                 spotlights: vec![],
                 fault: None,
                 changes: Vec::new(),
@@ -493,6 +500,18 @@ impl MockSystem {
         self.world().in_sight = rows;
     }
 
+    /// The wheel stops moving the list.
+    #[cfg(test)]
+    pub fn break_wheel(&self) {
+        self.world().wheel_works = false;
+    }
+
+    /// The first row in sight in the panel.
+    #[cfg(test)]
+    pub fn first_row(&self) -> usize {
+        self.world().first_row
+    }
+
     #[cfg(test)]
     pub fn spotlighted(&self) -> Vec<String> {
         self.world().spotlights.clone()
@@ -611,8 +630,8 @@ impl World {
     }
 
     fn list(&self) -> ParticipantList {
-        let people = self.participants.iter().take(self.in_sight).cloned().collect();
-        ParticipantList { people, total: Some(self.participants.len()) }
+        let people = self.participants.iter().skip(self.first_row).take(self.in_sight).cloned().collect();
+        ParticipantList { people, total: Some(self.participants.len()), unsure: false }
     }
 
     fn participant(&self, id: &str) -> Result<Participant> {
@@ -622,13 +641,34 @@ impl World {
     }
 }
 
+/// The simulated panel, with a row per notch.
+struct MockPanel<'a> {
+    system: &'a MockSystem,
+    config: &'a Config,
+}
+
+#[async_trait]
+impl Panel for MockPanel<'_> {
+    async fn view(&self) -> Result<ParticipantList> {
+        self.system.participants(self.config).await
+    }
+
+    async fn wheel(&self, notches: i32) -> Result<()> {
+        tokio::time::sleep(self.system.delay).await;
+        let mut world = self.system.world();
+        if world.wheel_works {
+            let last = world.participants.len().saturating_sub(world.in_sight);
+            world.first_row = world.first_row.saturating_add_signed(notches as isize).min(last);
+        }
+        Ok(())
+    }
+}
+
 impl MockSystem {
     /// The same checks as the real one before using a menu: the panel is where it may be used, and
     /// there is no doubt about the person.
     async fn person_to_act_on(&self, config: &Config, id: &str) -> Result<Participant> {
-        self.world().meeting()?;
-        zoom_panel::locate(self, self, config, false).await?;
-        let list = self.world().list();
+        let list = ZoomController::search(self, config, &Wanted::Person(id.into())).await?;
         zoom_panel::person_to_act_on(list, id)
     }
 
@@ -895,6 +935,10 @@ impl ZoomController for MockSystem {
         let world = self.world();
         world.meeting()?;
         Ok(world.list())
+    }
+
+    async fn search(&self, config: &Config, wanted: &Wanted) -> Result<ParticipantList> {
+        zoom_search::search(&MockPanel { system: self, config }, &mut Memory::default(), wanted).await
     }
 
     async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool> {

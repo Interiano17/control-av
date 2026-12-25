@@ -193,6 +193,27 @@ fn the_name_comes_from_the_text_and_must_match_its_menu() {
 }
 
 #[test]
+fn texts_before_the_name_do_not_confuse_it() {
+    // MSAA shows more than UI Automation, like the initials of the picture or the name twice.
+    let mut row = person("Rosa Pineda").role("(Anfitrión, yo)").camera(true).node();
+    row.children.insert(0, pane(vec![text("RP"), text("Rosa Pineda"), text("yo")]));
+    let mut other = person("yo").node();
+    other.children.insert(0, text("yo"));
+    let people = participants(&panel(vec![row, other]), &ZoomConfig::default()).unwrap();
+    assert_eq!(summary(&people), [("Rosa Pineda", true, true), ("yo", false, false)]);
+    assert!(people.iter().all(|person| person.doubt.is_none()));
+}
+
+#[test]
+fn a_panel_without_anybody_says_what_it_has_but_no_names() {
+    let mut row = person("Rosa Pineda").node();
+    row.kind = Kind::Other;
+    let error = nobody_recognized(&panel(vec![row]), "10>33>20>43").to_string();
+    assert!(error.contains("2 listas, 0 filas") && error.contains("2 botones de menú, ruta 10>33>20>43"), "{error}");
+    assert!(!error.contains("Rosa"), "{error}");
+}
+
+#[test]
 fn only_the_mark_after_the_name_is_this_laptop() {
     let people = read(&[
         person("yo"),

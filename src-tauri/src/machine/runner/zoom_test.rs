@@ -4,7 +4,8 @@
 use tokio::time::Instant;
 
 use super::*;
-use crate::machine::sequences::act_and_verify;
+use crate::machine::sequences::{act_and_verify, Limits};
+use crate::platform::zoom_search::Wanted;
 use crate::platform::Participant;
 
 /// What can be tried on one person.
@@ -51,9 +52,11 @@ fn said(spotlighted: bool) -> &'static str {
 pub struct ZoomReading {
     pub in_meeting: bool,
     pub participants: Vec<Participant>,
-    /// How many Zoom says there are. It only shows the ones in sight.
+    /// How many Zoom says there are.
     pub total: Option<u32>,
-    /// How long reading the panel took, to know how it goes with many participants.
+    /// Whether everybody was seen. Otherwise somebody may be missing.
+    pub complete: bool,
+    /// How long going through the panel took, to know how it goes with many participants.
     pub milliseconds: u32,
 }
 
@@ -68,13 +71,23 @@ impl Engine {
         let config = self.config();
         let in_meeting = within(READ_LIMIT, zoom.in_meeting(&config)).await.map_err(|error| error.to_string())?;
         if !in_meeting {
-            return Ok(ZoomReading { in_meeting, participants: vec![], total: None, milliseconds: 0 });
+            return Ok(ZoomReading { in_meeting, participants: vec![], total: None, complete: false, milliseconds: 0 });
+        }
+        {
+            // It moves the list, and a sequence may be using it.
+            let inner = self.inner();
+            if inner.busy() {
+                return Err("Espera a que termine la acción en curso.".into());
+            }
         }
         let start = Instant::now();
-        let list = within(READ_LIMIT, zoom.participants(&config)).await.map_err(|error| error.to_string())?;
+        let limit = READ_LIMIT + config.timing.search();
+        let search = zoom.search(&config, &Wanted::Everybody);
+        let list = within(limit, search).await.map_err(|error| error.to_string())?;
         let milliseconds = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
         let total = list.total.and_then(|total| u32::try_from(total).ok());
-        Ok(ZoomReading { in_meeting, participants: list.people, total, milliseconds })
+        let complete = list.complete();
+        Ok(ZoomReading { in_meeting, participants: list.people, total, complete, milliseconds })
     }
 
     /// One action on one person, checked by opening the menu again. Returns what was seen.
@@ -99,7 +112,7 @@ impl Engine {
         let result = guarded(async move {
             let id = participant.as_str();
             let Some(expected) = test.expected() else {
-                let limit = Duration::from_secs(config.timing.step_seconds.into());
+                let limit = config.timing.step() + config.timing.search();
                 let spotlighted = within(limit, zoom.spotlighted(&config, id)).await.map_err(|error| error.to_string());
                 return spotlighted.map(said);
             };
@@ -111,7 +124,7 @@ impl Engine {
                 }
             };
             let verify = || async { Ok(zoom.spotlighted(&config, id).await? == expected) };
-            act_and_verify(&config.timing, act, verify).await?;
+            act_and_verify(Limits::new(&config.timing, true), act, verify).await?;
             Ok(said(expected))
         })
         .await;

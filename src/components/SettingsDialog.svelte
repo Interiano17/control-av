@@ -31,6 +31,10 @@
     ["removeSpotlight", "Quitar destacado"],
     ["menuClass", "Clase de la ventana del menú"],
   ] as const;
+  const zoomAccesses = [
+    ["msaa", "MSAA"],
+    ["uiAutomation", "UI Automation"],
+  ] as const;
   const menuCloses = [
     ["closeWindow", "Cerrar la ventana del menú"],
     ["invoke", "Presionar otra vez el botón del menú"],
@@ -197,6 +201,18 @@
             <label>Texto: {label}<input bind:value={config.zoom[key]} /></label>
           {/each}
           <label>
+            Cómo leer el panel de participantes
+            <select bind:value={config.zoom.panelReading}>
+              {#each zoomAccesses as [value, label] (value)}<option {value}>{label}</option>{/each}
+            </select>
+          </label>
+          <label>
+            Cómo abrir el menú de un participante
+            <select bind:value={config.zoom.menuOpen}>
+              {#each zoomAccesses as [value, label] (value)}<option {value}>{label}</option>{/each}
+            </select>
+          </label>
+          <label>
             Cómo cerrar el menú sin elegir nada
             <select bind:value={config.zoom.menuClose}>
               {#each menuCloses as [value, label] (value)}<option {value}>{label}</option>{/each}
@@ -294,6 +310,10 @@
             Para comprobar cada paso
             <input type="number" min="1" max="30" required bind:value={config.timing.verifySeconds} />
           </label>
+          <label>
+            Extra para buscar a alguien en la lista de Zoom
+            <input type="number" min="1" max="120" required bind:value={config.timing.searchSeconds} />
+          </label>
         </div>
       </fieldset>
 
@@ -310,6 +330,10 @@
           <label>
             Antes de añadir a la segunda persona
             <input type="number" min="0" max="5000" required bind:value={config.timing.spotlightPauseMs} />
+          </label>
+          <label>
+            Después de mover la lista de participantes
+            <input type="number" min="0" max="2000" required bind:value={config.timing.listPauseMs} />
           </label>
         </div>
       </fieldset>

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::config::WindowRole;
-use crate::machine::sequences::act_and_verify;
+use crate::machine::sequences::{act_and_verify, Limits};
 use crate::platform::desk::Placement;
 use crate::platform::PlatformError;
 
@@ -94,8 +94,8 @@ impl Engine {
 
         let moved = self.tested.clone();
         let result = guarded(async move {
-            let timing = &context.config.timing;
-            act_and_verify(timing, test.act(&context, role, &moved), || test.verify(&context, role, &moved)).await?;
+            let limits = Limits::new(&context.config.timing, false);
+            act_and_verify(limits, test.act(&context, role, &moved), || test.verify(&context, role, &moved)).await?;
             if test == WindowTest::PutBack {
                 lock(&moved).remove(&role);
             }

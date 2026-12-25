@@ -1,6 +1,6 @@
 //! How the participants panel of Zoom is read. Zoom gives no identifiers, so everything is found by
-//! the type of each element, where it is and its text. The real reading turns UI Automation into a
-//! `Node` tree, and these rules, tested with invented trees, decide what it means.
+//! the type of each element, where it is and its text. The real reading turns MSAA or UI Automation
+//! into a `Node` tree, and these rules, tested with invented trees, decide what it means.
 
 // Only the real Zoom reads a tree. Elsewhere the rules are still built, to be tested.
 #![cfg_attr(not(all(windows, feature = "real-equipment")), allow(dead_code))]
@@ -24,7 +24,7 @@ pub enum Kind {
     Other,
 }
 
-/// One element of the panel, with what UI Automation says of it.
+/// One element of the panel, with what Windows says of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub kind: Kind,
@@ -131,13 +131,44 @@ pub fn participants(panel: &Node, texts: &ZoomConfig) -> Result<Vec<Participant>
     let mut rows = Vec::new();
     collect_rows(panel, &mut rows);
     let mut people: Vec<Participant> = rows.into_iter().filter_map(|row| read_row(row, texts)).collect();
+    doubt_repeated(&mut people);
+    Ok(people)
+}
+
+const REPEATED: &str = "Hay otro participante con el mismo nombre, y Zoom no da cómo distinguirlos.";
+
+/// Zoom gives no way of telling apart two people with the same name.
+pub fn doubt_repeated(people: &mut [Participant]) {
     let names: Vec<String> = people.iter().map(|person| person.name.clone()).collect();
-    for person in &mut people {
-        if names.iter().filter(|name| **name == person.name).count() > 1 {
-            add_doubt(person, "Hay otro participante con el mismo nombre, y Zoom no da cómo distinguirlos.");
+    for person in people {
+        let known = person.doubt.as_ref().is_some_and(|doubt| doubt.contains(REPEATED));
+        if !known && names.iter().filter(|name| **name == person.name).count() > 1 {
+            add_doubt(person, REPEATED);
         }
     }
-    Ok(people)
+}
+
+/// What the panel has, when nobody is recognized in it. Without names: it can be sent to somebody.
+/// `path` says where MSAA found a menu button, if it did.
+pub fn nobody_recognized(panel: &Node, path: &str) -> PlatformError {
+    fn count(node: &Node, found: &mut [usize; 5]) {
+        found[0] += 1;
+        match node.kind {
+            Kind::List => found[1] += 1,
+            Kind::ListItem => found[2] += 1,
+            Kind::Text => found[3] += 1,
+            Kind::SplitButton => found[4] += 1,
+            Kind::Button | Kind::MenuItem | Kind::Other => {}
+        }
+        node.children.iter().for_each(|child| count(child, found));
+    }
+    let mut found = [0; 5];
+    count(panel, &mut found);
+    let [elements, lists, rows, texts, menus] = found;
+    let path = if path.is_empty() { String::new() } else { format!(", ruta {path}") };
+    other(format!(
+        "La app leyó el panel de participantes de Zoom, pero no reconoció a nadie ({elements} elementos, {lists} listas, {rows} filas, {texts} textos, {menus} botones de menú{path}). Revisa en Configuración los textos de Zoom, o prueba la otra forma de leer el panel."
+    ))
 }
 
 /// The app does not act on someone it doubts, so the camera does not count either.
@@ -201,9 +232,11 @@ fn read_row(row: &Node, texts: &ZoomConfig) -> Option<Participant> {
         .collect();
 
     let mut doubts = Vec::new();
+    // MSAA may show other texts before the name, like the initials of the picture.
+    let place = menus.first().and_then(|menu| shown.iter().rposition(|text| text == menu));
     let name = match (menus.as_slice(), shown.first()) {
         ([], _) => return None,
-        ([menu], Some(first)) if menu == first => *first,
+        ([menu], _) if place.is_some() => *menu,
         ([menu], first) => {
             doubts.push(format!("Zoom muestra «{}», pero su menú dice «{menu}».", first.unwrap_or(&"")));
             *menu
@@ -213,7 +246,7 @@ fn read_row(row: &Node, texts: &ZoomConfig) -> Option<Participant> {
             first.unwrap_or(menu)
         }
     };
-    let me = shown.iter().skip(1).any(|text| has_mark(text, texts.me_marker.trim()));
+    let me = shown.iter().skip(place.unwrap_or(0) + 1).any(|text| has_mark(text, texts.me_marker.trim()));
 
     // The row says it in its own name, after the name of the person, and only an open camera has a
     // button to stop it.

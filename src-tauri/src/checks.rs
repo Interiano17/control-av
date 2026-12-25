@@ -428,14 +428,16 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
     items.push(CheckItem { fix, ..item("Proyector de OBS", sources.windows, projector) });
     if let Some(zoom) = &platform.zoom {
         let reading = platform.zoom_reading();
+        // Our own row may be out of sight in the panel.
+        let search = LIMIT + config.timing.search();
         items.extend([
             item("Reunión de Zoom", reading, within(LIMIT, check_meeting(zoom.as_ref(), config)).await),
             item("Panel de participantes", reading, within(LIMIT, check_panel(platform, config)).await),
-            item("Nuestra cámara en Zoom", reading, within(LIMIT, check_camera(platform, config)).await),
+            item("Nuestra cámara en Zoom", reading, within(search, check_camera(platform, config)).await),
         ]);
         // Only where the app spotlights: it is the only check that opens something in Zoom.
         if platform.zoom_use() == ZoomUse::Controls {
-            items.push(item("Menú de Zoom", reading, within(LIMIT, check_menu(platform, config)).await));
+            items.push(item("Menú de Zoom", reading, within(search, check_menu(platform, config)).await));
         }
     } else {
         items.extend([

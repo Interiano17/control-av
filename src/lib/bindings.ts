@@ -293,8 +293,10 @@ export type Slot = {
 	status: SlotStatus,
 };
 
-export type SlotStatus = { kind: "notFound" } | 
-/**  Not among the rows of the panel in sight, and there are more. */
+export type SlotStatus = 
+/**  The list of Zoom has not been read yet. */
+{ kind: "searching" } | { kind: "notFound" } | 
+/**  Not seen, and the whole list could not be seen either. */
 { kind: "outOfSight" } | 
 /**  The volunteer has to choose. The app never guesses. */
 { kind: "ambiguous"; candidates: Candidate[] } | 
@@ -364,6 +366,10 @@ export type TimingConfig = {
 	 *  ignore the second one if it comes sooner.
 	 */
 	spotlightPauseMs: number,
+	/**  How long Zoom takes to show the new rows of the participants list after moving it. */
+	listPauseMs: number,
+	/**  Extra time for a step that may have to look for somebody in the whole list of Zoom. */
+	searchSeconds: number,
 };
 
 export type UpdateOffer = {
@@ -422,6 +428,12 @@ export type WindowsConfig = {
 	obsProjector: WindowPattern,
 };
 
+/**
+ *  The two interfaces of Windows to read and use another program. In a meeting of 50 the panel was
+ *  read well only with MSAA (`scripts/prueba-lista-zoom.ps1`).
+ */
+export type ZoomAccess = "msaa" | "uiAutomation";
+
 /**  What the app reads and chooses in Zoom. The texts depend on the language and the version of Zoom. */
 export type ZoomConfig = {
 	/**  Window shown on the TVs during an assignment. */
@@ -447,16 +459,22 @@ export type ZoomConfig = {
 	removeSpotlight: string,
 	/**  Class of the window of that menu. Its owner is the participants panel. */
 	menuClass: string,
+	/**  How to open that menu. */
+	menuOpen: ZoomAccess,
 	/**  How to close that menu without choosing anything. */
 	menuClose: MenuClose,
+	/**  How to read the participants panel. */
+	panelReading: ZoomAccess,
 };
 
 export type ZoomReading = {
 	inMeeting: boolean,
 	participants: Participant[],
-	/**  How many Zoom says there are. It only shows the ones in sight. */
+	/**  How many Zoom says there are. */
 	total?: number | null,
-	/**  How long reading the panel took, to know how it goes with many participants. */
+	/**  Whether everybody was seen. Otherwise somebody may be missing. */
+	complete: boolean,
+	/**  How long going through the panel took, to know how it goes with many participants. */
 	milliseconds: number,
 };
 

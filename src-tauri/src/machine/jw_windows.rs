@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::sequences::{act_and_verify, within};
+use super::sequences::{act_and_verify, within, Limits};
 use crate::config::Config;
 use crate::platform::desk::MediaWindow;
 use crate::platform::timer_guard::TimerGuard;
@@ -48,6 +48,6 @@ pub async fn name_media_window(platform: &Platform, config: &Config) -> std::res
     };
     let verify =
         || async { Ok(read().await?.is_some_and(|now| now.window.id == media.window.id && now.has_title(title))) };
-    act_and_verify(&config.timing, act, verify).await?;
+    act_and_verify(Limits::new(&config.timing, false), act, verify).await?;
     Ok(Some(media.title_without(title)))
 }

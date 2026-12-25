@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -335,8 +336,22 @@ pub struct ZoomConfig {
     pub remove_spotlight: String,
     /// Class of the window of that menu. Its owner is the participants panel.
     pub menu_class: String,
+    /// How to open that menu.
+    pub menu_open: ZoomAccess,
     /// How to close that menu without choosing anything.
     pub menu_close: MenuClose,
+    /// How to read the participants panel.
+    pub panel_reading: ZoomAccess,
+}
+
+/// The two interfaces of Windows to read and use another program. In a meeting of 50 the panel was
+/// read well only with MSAA (`scripts/prueba-lista-zoom.ps1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ZoomAccess {
+    #[default]
+    Msaa,
+    UiAutomation,
 }
 
 /// Ways of closing the menu of a participant without choosing anything. Which ones Zoom accepts is
@@ -367,7 +382,9 @@ impl Default for ZoomConfig {
             add_spotlight: "Añadir destacado".into(),
             remove_spotlight: "Quitar destacado".into(),
             menu_class: "WCN_ModelessWnd".into(),
+            menu_open: ZoomAccess::default(),
             menu_close: MenuClose::default(),
+            panel_reading: ZoomAccess::default(),
         }
     }
 }
@@ -429,11 +446,32 @@ pub struct TimingConfig {
     /// How long to wait after spotlighting the first person before adding the second. Zoom may
     /// ignore the second one if it comes sooner.
     pub spotlight_pause_ms: u32,
+    /// How long Zoom takes to show the new rows of the participants list after moving it.
+    pub list_pause_ms: u32,
+    /// Extra time for a step that may have to look for somebody in the whole list of Zoom.
+    pub search_seconds: u32,
+}
+
+impl TimingConfig {
+    pub fn step(&self) -> Duration {
+        Duration::from_secs(self.step_seconds.into())
+    }
+
+    pub fn search(&self) -> Duration {
+        Duration::from_secs(self.search_seconds.into())
+    }
 }
 
 impl Default for TimingConfig {
     fn default() -> Self {
-        Self { step_seconds: 10, verify_seconds: 3, menu_pause_ms: 500, spotlight_pause_ms: 1000 }
+        Self {
+            step_seconds: 10,
+            verify_seconds: 3,
+            menu_pause_ms: 500,
+            spotlight_pause_ms: 1000,
+            list_pause_ms: 400,
+            search_seconds: 30,
+        }
     }
 }
 
@@ -546,6 +584,12 @@ impl Config {
         }
         if self.timing.spotlight_pause_ms > 5000 {
             return Err("La pausa antes de añadir a la segunda persona no puede pasar de 5000 milisegundos.".into());
+        }
+        if self.timing.list_pause_ms > 2000 {
+            return Err("La pausa al mover la lista de Zoom no puede pasar de 2000 milisegundos.".into());
+        }
+        if !(1..=120).contains(&self.timing.search_seconds) {
+            return Err("El tiempo para buscar en la lista de Zoom debe estar entre 1 y 120 segundos.".into());
         }
         Ok(())
     }
@@ -851,8 +895,12 @@ mod tests {
     fn an_older_file_gets_what_is_new() {
         let mut saved = serde_json::to_value(Config::default()).unwrap();
         let zoom = saved["zoom"].as_object_mut().unwrap();
-        for key in ["replaceSpotlight", "menuClass", "menuClose"] {
+        for key in ["replaceSpotlight", "menuClass", "menuOpen", "menuClose", "panelReading"] {
             zoom.remove(key);
+        }
+        let timing = saved["timing"].as_object_mut().unwrap();
+        for key in ["listPauseMs", "searchSeconds"] {
+            timing.remove(key);
         }
         saved["windows"].as_object_mut().unwrap().remove("jwMediaTitle");
         let defaults = serde_json::to_value(Config::default()).unwrap();
@@ -863,6 +911,8 @@ mod tests {
             (config.zoom.menu_class.as_str(), config.zoom.menu_close),
             ("WCN_ModelessWnd", MenuClose::CloseWindow)
         );
+        assert_eq!((config.zoom.menu_open, config.zoom.panel_reading), (ZoomAccess::Msaa, ZoomAccess::Msaa));
+        assert_eq!((config.timing.list_pause_ms, config.timing.search_seconds), (400, 30));
         assert_eq!(config.windows.jw_media_title, "JW Library - Teles");
     }
 

@@ -12,6 +12,7 @@ use crate::config::{Config, TimingConfig, TvSource, WindowRole};
 use crate::names::Candidate;
 use crate::platform::timer_guard::TimerGuard;
 use crate::platform::zoom_panel::usable;
+use crate::platform::zoom_search::Wanted;
 use crate::platform::{Display, Participant, Platform, PlatformError, Result, WindowRef, ZoomController};
 
 const VERIFY_INTERVAL: Duration = Duration::from_millis(150);
@@ -137,7 +138,8 @@ impl Step {
         if matches!(self, Step::SpotlightAssignee(index) if index > 0) {
             sleep(Duration::from_millis(context.config.timing.spotlight_pause_ms.into())).await;
         }
-        act_and_verify(&context.config.timing, self.act(context), || self.verify(context)).await
+        let limits = Limits::new(&context.config.timing, self.zoom_task().is_some());
+        act_and_verify(limits, self.act(context), || self.verify(context)).await
     }
 
     async fn act(self, context: &Context) -> Result<()> {
@@ -152,10 +154,7 @@ impl Step {
                 let own = usable(context.own().await?)?;
                 context.zoom()?.spotlight(&context.config, &own.id).await
             }
-            Step::UnspotlightOwn => {
-                context.own().await?;
-                context.unspotlight(Whose::Own).await
-            }
+            Step::UnspotlightOwn => context.unspotlight(Whose::Own).await,
             Step::SpotlightAssignee(index) => {
                 let (person, zoom, config) = (context.assignee(index)?, context.zoom()?, &context.config);
                 if index == 0 {
@@ -186,10 +185,7 @@ impl Step {
                 let own = context.own().await?;
                 context.zoom()?.spotlighted(&context.config, &own.id).await
             }
-            Step::UnspotlightOwn => {
-                context.own().await?;
-                context.none_spotlighted(Whose::Own).await
-            }
+            Step::UnspotlightOwn => context.none_spotlighted(Whose::Own).await,
             Step::SpotlightAssignee(index) => {
                 // With two people, the first one must still be there after adding the second.
                 for wanted in &context.assignees[..=index] {
@@ -212,24 +208,45 @@ impl Step {
     }
 }
 
+/// How long an action may take, and how long to wait for its effect.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    act: Duration,
+    /// For each look at the effect. It may have to go through the list of Zoom again.
+    look: Duration,
+    /// Until when it looks again if the effect is not seen.
+    verify: Duration,
+}
+
+impl Limits {
+    /// `in_zoom` is whether it may have to look for somebody in the list of Zoom.
+    pub fn new(timing: &TimingConfig, in_zoom: bool) -> Self {
+        let verify = Duration::from_secs(timing.verify_seconds.into());
+        if in_zoom {
+            let act = timing.step() + timing.search();
+            Self { act, look: act, verify }
+        } else {
+            Self { act: timing.step(), look: verify, verify }
+        }
+    }
+}
+
 /// Does something within its time and then waits to see its effect. The error is a message for the
 /// volunteer. When the time is up the action is dropped, so nothing it had left is done later.
 pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
-    timing: &TimingConfig,
+    limits: Limits,
     act: impl Future<Output = Result<()>>,
     verify: impl Fn() -> V,
 ) -> std::result::Result<(), String> {
-    let limit = Duration::from_secs(timing.step_seconds.into());
-    match timeout(limit, act).await {
-        Err(_) => return Err(format!("No hubo respuesta después de {} segundos.", limit.as_secs())),
+    match timeout(limits.act, act).await {
+        Err(_) => return Err(format!("No hubo respuesta después de {} segundos.", limits.act.as_secs())),
         Ok(Err(error)) => return Err(error.to_string()),
         Ok(Ok(())) => {}
     }
 
-    let limit = Duration::from_secs(timing.verify_seconds.into());
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + limits.verify;
     loop {
-        let reason = match timeout(limit, verify()).await {
+        let reason = match timeout(limits.look, verify()).await {
             Ok(Ok(true)) => return Ok(()),
             Ok(Ok(false)) => "Se intentó, pero el cambio no se ve.".to_string(),
             Ok(Err(error)) => format!("No se pudo comprobar el resultado. {error}"),
@@ -438,42 +455,44 @@ impl Context {
         own_participant(&self.platform, &self.config).await
     }
 
-    /// The people in the meeting that this is about. Someone who already left has no spotlight, but
-    /// only the whole list says that: with somebody out of sight in the panel, it is an error.
-    async fn present(&self, whose: Whose) -> Result<Vec<Participant>> {
-        let list = self.zoom()?.participants(&self.config).await?;
-        let assignees: &[Candidate] = if whose == Whose::Own { &[] } else { &self.assignees };
-        let own = whose != Whose::Assignees;
-        if !list.complete() {
-            let in_list = |id: &str| list.people.iter().any(|person| person.id == id);
-            if let Some(missing) = assignees.iter().find(|assignee| !in_list(&assignee.id)) {
-                return Err(PlatformError::ParticipantOutOfSight(missing.name.clone()));
-            }
-            if own && !list.people.iter().any(|person| person.me) {
-                return Err(PlatformError::ParticipantOutOfSight("Esta laptop".into()));
-            }
+    /// Who this is about, one by one: the list of Zoom may have to move from one to the other.
+    async fn people(&self, whose: Whose) -> Result<Vec<Candidate>> {
+        let mut people = vec![];
+        if whose != Whose::Assignees {
+            people.push(Candidate::from(&self.own().await?));
         }
-        let belongs =
-            |person: &Participant| (own && person.me) || assignees.iter().any(|assignee| assignee.id == person.id);
-        Ok(list.people.into_iter().filter(belongs).collect())
+        if whose != Whose::Own {
+            people.extend(self.assignees.iter().cloned());
+        }
+        Ok(people)
     }
 
-    /// Removes the spotlights that are still on. Ones already removed by hand are fine. The list does
-    /// not say who is spotlighted, so each menu is asked.
+    /// Whether that person is spotlighted. The list does not say it, so their menu is asked. Somebody
+    /// who already left has no spotlight, but only the whole list says that: if it could not be
+    /// seen, it is an error.
+    async fn is_spotlighted(&self, person: &Candidate) -> Result<bool> {
+        match self.zoom()?.spotlighted(&self.config, &person.id).await {
+            Err(PlatformError::ParticipantNotFound(_)) => Ok(false),
+            Err(PlatformError::ParticipantOutOfSight(_)) => {
+                Err(PlatformError::ParticipantOutOfSight(person.name.clone()))
+            }
+            answer => answer,
+        }
+    }
+
+    /// Removes the spotlights that are still on. Ones already removed by hand are fine.
     async fn unspotlight(&self, whose: Whose) -> Result<()> {
-        let zoom = self.zoom()?;
-        for person in self.present(whose).await? {
-            if zoom.spotlighted(&self.config, &person.id).await? {
-                zoom.remove_spotlight(&self.config, &person.id).await?;
+        for person in self.people(whose).await? {
+            if self.is_spotlighted(&person).await? {
+                self.zoom()?.remove_spotlight(&self.config, &person.id).await?;
             }
         }
         Ok(())
     }
 
     async fn none_spotlighted(&self, whose: Whose) -> Result<bool> {
-        let zoom = self.zoom()?;
-        for person in self.present(whose).await? {
-            if zoom.spotlighted(&self.config, &person.id).await? {
+        for person in self.people(whose).await? {
+            if self.is_spotlighted(&person).await? {
                 return Ok(false);
             }
         }
@@ -487,7 +506,7 @@ fn zoom_of(platform: &Platform) -> Result<&Arc<dyn ZoomController>> {
 
 /// This laptop in the participants list: the row that Zoom marks "yo".
 pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Participant> {
-    let list = zoom_of(platform)?.participants(config).await?;
+    let list = zoom_of(platform)?.search(config, &Wanted::Me).await?;
     let complete = list.complete();
     let mut found = list.people.into_iter().filter(|person| person.me);
     match (found.next(), found.next()) {

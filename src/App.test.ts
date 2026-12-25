@@ -286,10 +286,12 @@ const config: Config = {
     addSpotlight: "",
     removeSpotlight: "",
     menuClass: "",
+    menuOpen: "msaa",
     menuClose: "closeWindow",
+    panelReading: "msaa",
   },
   shortcuts: { showImage: "", hideImage: "", startAssignment: "", endAssignment: "" },
-  timing: { stepSeconds: 10, verifySeconds: 3, menuPauseMs: 500, spotlightPauseMs: 1000 },
+  timing: { stepSeconds: 10, verifySeconds: 3, menuPauseMs: 500, spotlightPauseMs: 1000, listPauseMs: 400, searchSeconds: 30 },
 };
 
 const screens: Display[] = [
@@ -446,6 +448,7 @@ test("the Zoom test lists what the app understands of each participant", async (
         inMeeting: true,
         milliseconds: 420,
         total: 2,
+        complete: true,
         participants: [
           { ...person, id: "Sala", name: "Sala", me: true, videoOn: true },
           { ...person, id: "iPhone", name: "iPhone", doubt: "Hay otro participante con el mismo nombre." },
@@ -463,13 +466,14 @@ test("the Zoom test lists what the app understands of each participant", async (
   expect(calls.calls).toEqual([{ command: "readZoom", args: {} }]);
 });
 
-test("the Zoom test says when Zoom does not show everybody", async () => {
+test("the Zoom test says when somebody may be missing", async () => {
   const sala = { id: "Sala", name: "Sala", me: true, videoOn: true, doubt: null };
-  await open({ trial: true }, { readZoom: () => ({ inMeeting: true, milliseconds: 100, total: 52, participants: [sala] }) });
+  const reading = { inMeeting: true, milliseconds: 100, total: 52, complete: false, participants: [sala] };
+  await open({ trial: true }, { readZoom: () => reading });
   await fireEvent.click(screen.getByText(/Probar Zoom/));
   await fireEvent.click(button("Leer participantes"));
   expect(await screen.findByText(/1 de 52 participantes, leídos en 0,1 s/)).toBeInTheDocument();
-  expect(screen.getByText(/solo le muestra a la app las filas que están a la vista/)).toBeInTheDocument();
+  expect(screen.getByText(/no pudo asegurar que vio a todos/)).toBeInTheDocument();
 });
 
 test("the Zoom test tries the menu only on people without doubts", async () => {
@@ -481,6 +485,7 @@ test("the Zoom test tries the menu only on people without doubts", async () => {
         inMeeting: true,
         milliseconds: 300,
         total: 2,
+        complete: true,
         participants: [
           { ...person, id: "Sala", name: "Sala", me: true },
           { ...person, id: "iPhone", name: "iPhone", doubt: "Hay otro participante con el mismo nombre." },

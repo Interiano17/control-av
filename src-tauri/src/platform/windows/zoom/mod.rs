@@ -1,12 +1,15 @@
-//! The real Zoom, read and used with UI Automation. What the panel and its menus mean is decided in
+//! The real Zoom, read and used with MSAA and UI Automation. What the panel and its menus mean is decided in
 //! `platform::zoom_panel` and `platform::zoom_menu`; here they are only read and pressed.
 //!
+//! Zoom only gives the rows of the panel that are in sight. The list is moved with a message of the
+//! mouse wheel to that window (`zoom_search`), which moves neither the mouse nor the focus.
+//!
 //! Every action goes through the menu of the person in the participants panel, one menu at a time:
-//! the panel is found and read again, the menu button is pressed (Invoke), the menu is waited for
+//! the person is looked for again, the menu button is pressed, the menu is waited for
 //! (a window of `menu_class` owned by the panel), read, and either an option is chosen (with MSAA:
 //! Zoom refuses Invoke there) or it is closed the way the settings say. Each step checks the one before.
 //!
-//! UI Automation needs COM, and a call can block while Zoom does not answer. So it runs on a thread
+//! Both need COM, and a call can block while Zoom does not answer. So it runs on a thread
 //! of its own that keeps COM ready, and each reading has a time limit. A thread that did not answer
 //! in time is left behind: it ends by itself when it is free, and the next reading starts another one.
 //!
@@ -26,10 +29,15 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uiautomation::UIAutomation;
 
-use crate::config::{Config, MenuClose};
+use ::windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use ::windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WHEEL_DELTA, WM_MOUSEWHEEL};
+
+use super::RealPixels;
+use crate::config::{Config, MenuClose, ZoomAccess};
 use crate::platform::timer_guard::TimerGuard;
 use crate::platform::zoom_menu::{self, MenuAction};
 use crate::platform::zoom_panel::{self, Node};
+use crate::platform::zoom_search::{self, Memory, Panel, Wanted};
 use crate::platform::{
     Displays, Participant, ParticipantList, PlatformError, Result, WindowManager, WindowRef, ZoomController,
 };
@@ -40,6 +48,8 @@ const READ_LIMIT: Duration = Duration::from_secs(4);
 /// How long a menu may take to open or to close.
 const MENU_WAIT: Duration = Duration::from_secs(2);
 const MENU_LOOK: Duration = Duration::from_millis(100);
+/// Between two notches of the wheel, as when somebody turns it.
+const NOTCH_PAUSE: Duration = Duration::from_millis(10);
 
 type Automation = std::result::Result<UIAutomation, String>;
 type Job = Box<dyn FnOnce(&Automation) + Send>;
@@ -58,8 +68,72 @@ struct Zoom {
     worker: Mutex<Option<Worker>>,
     /// Threads started so far.
     started: AtomicU64,
-    /// Held from opening a menu until it is closed, so two never overlap.
-    menu_turn: tokio::sync::Mutex<()>,
+    /// Held while the list moves and from opening a menu until it is closed, so two never overlap.
+    turn: tokio::sync::Mutex<Memory>,
+}
+
+/// A panel, and a point over its list if it is known.
+type LastRead = (WindowRef, Option<(i32, i32)>);
+
+/// The panel while somebody is looked for in it.
+struct RealPanel<'a> {
+    zoom: &'a Zoom,
+    config: &'a Config,
+    /// Set when nobody waits anymore. `None` if dropping the search is enough.
+    given_up: Option<&'a AtomicBool>,
+    /// The window read last, and where the list is in it.
+    last: Mutex<Option<LastRead>>,
+}
+
+impl RealPanel<'_> {
+    fn check_given_up(&self) -> Result<()> {
+        self.given_up.map_or(Ok(()), given_up)
+    }
+}
+
+#[async_trait]
+impl Panel for RealPanel<'_> {
+    async fn view(&self) -> Result<ParticipantList> {
+        self.check_given_up()?;
+        let (panel, list, list_at) = self.zoom.read_panel(self.config).await?;
+        *lock(&self.last) = Some((panel, list_at));
+        Ok(list)
+    }
+
+    async fn wheel(&self, notches: i32) -> Result<()> {
+        // The panel may have been moved to the TVs since it was read.
+        let panel = self.zoom.locate(self.config).await?;
+        if !self.zoom.menus(&panel, self.config).await?.is_empty() {
+            return Err(other(
+                "La app necesita mover la lista de participantes de Zoom, y hay un menú abierto en ella. Ciérralo con Esc.",
+            ));
+        }
+        let area = self.zoom.windows.placement(&panel).await?.area;
+        let known = lock(&self.last).as_ref().filter(|(last, _)| last.id == panel.id).and_then(|(_, at)| *at);
+        let inside = |(x, y): &(i32, i32)| {
+            (area.x..area.x + area.width).contains(x) && (area.y..area.y + area.height).contains(y)
+        };
+        let at = known.filter(inside).unwrap_or((area.x + area.width / 2, area.y + area.height / 2));
+        for _ in 0..notches.unsigned_abs() {
+            self.check_given_up()?;
+            turn_wheel(panel.id, at, notches > 0)?;
+            tokio::time::sleep(NOTCH_PAUSE).await;
+        }
+        tokio::time::sleep(Duration::from_millis(self.config.timing.list_pause_ms.into())).await;
+        Ok(())
+    }
+}
+
+/// One notch of the wheel over a point of that window. Only a message for it: the mouse stays where it is.
+fn turn_wheel(window: u64, (x, y): (i32, i32), down: bool) -> Result<()> {
+    let delta = if down { -(WHEEL_DELTA as i16) } else { WHEEL_DELTA as i16 };
+    // Both halves are 16 bits with sign: a screen may be to the left of the main one.
+    let wparam = WPARAM(usize::from(delta as u16) << 16);
+    let lparam = LPARAM(((u32::from(y as i16 as u16) << 16) | u32::from(x as i16 as u16)) as i32 as isize);
+    let window = HWND(window as usize as *mut core::ffi::c_void);
+    // SAFETY: the message carries only numbers.
+    unsafe { PostMessageW(Some(window), WM_MOUSEWHEEL, wparam, lparam) }
+        .map_err(|error| other(format!("Windows no dejó mover la lista de participantes de Zoom: {error}")))
 }
 
 /// A menu open on one person.
@@ -131,7 +205,7 @@ impl UiaZoom {
             displays,
             worker: Mutex::default(),
             started: AtomicU64::new(0),
-            menu_turn: tokio::sync::Mutex::default(),
+            turn: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -171,11 +245,14 @@ impl Zoom {
             std::thread::Builder::new()
                 .name("zoom-ui-automation".into())
                 .spawn(move || {
+                    // Where the list is must be in the same pixels as the windows.
+                    let _pixels = RealPixels::new();
                     // It also starts COM on this thread.
                     let automation = UIAutomation::new().map_err(|error| error.to_string());
                     for job in waiting {
                         job(&automation);
                     }
+                    msaa::forget();
                 })
                 .map_err(|error| other(format!("No se pudo preparar la lectura de Zoom: {error}")))?;
             let number = self.started.fetch_add(1, Ordering::SeqCst) + 1;
@@ -218,20 +295,48 @@ impl Zoom {
         result
     }
 
-    /// The panel, where the app may use it, and who is in sight in it.
-    async fn read_panel(&self, config: &Config) -> Result<(WindowRef, ParticipantList)> {
-        let panel = zoom_panel::locate(self.windows.as_ref(), self.displays.as_ref(), config, true).await?;
-        let window = panel.id;
-        let tree = self.on_zoom(move |automation| tree::read(automation, window)).await?;
-        let people = zoom_panel::participants(&tree, &config.zoom)?;
-        let total = zoom_panel::split_count(&panel.title).1;
-        Ok((panel, ParticipantList { people, total }))
+    /// The panel, only where the app may use it.
+    async fn locate(&self, config: &Config) -> Result<WindowRef> {
+        zoom_panel::locate(self.windows.as_ref(), self.displays.as_ref(), config, true).await
     }
 
-    /// The panel and the person read again in it, without any doubt.
-    async fn person(&self, config: &Config, id: &str) -> Result<(WindowRef, Participant)> {
-        let (panel, list) = self.read_panel(config).await?;
-        Ok((panel, zoom_panel::person_to_act_on(list, id)?))
+    /// The panel, who is in sight in it, and a point over the list if it is known.
+    async fn read_panel(&self, config: &Config) -> Result<(WindowRef, ParticipantList, Option<(i32, i32)>)> {
+        let panel = self.locate(config).await?;
+        let window = panel.id;
+        let (tree, list_at, path) = match config.zoom.panel_reading {
+            ZoomAccess::Msaa => {
+                let prefix = config.zoom.more_options.clone();
+                let reading = self.on_zoom(move |_| msaa::read_panel(window, &prefix)).await?;
+                (reading.tree, reading.list_at, reading.path)
+            }
+            ZoomAccess::UiAutomation => {
+                let tree = self.on_zoom(move |automation| tree::read(automation, window)).await?;
+                (tree, None, String::new())
+            }
+        };
+        let people = zoom_panel::participants(&tree, &config.zoom)?;
+        if people.is_empty() {
+            return Err(zoom_panel::nobody_recognized(&tree, &path));
+        }
+        let total = zoom_panel::split_count(&panel.title).1;
+        Ok((panel, ParticipantList { people, total, unsure: false }, list_at))
+    }
+
+    /// The panel with the person in sight in it, read again and without any doubt.
+    async fn person(
+        &self,
+        config: &Config,
+        id: &str,
+        memory: &mut Memory,
+        flag: &AtomicBool,
+    ) -> Result<(WindowRef, Participant)> {
+        let panel = RealPanel { zoom: self, config, given_up: Some(flag), last: Mutex::default() };
+        let list = zoom_search::search(&panel, memory, &Wanted::Person(id.into())).await?;
+        let person = zoom_panel::person_to_act_on(list, id)?;
+        let last = lock(&panel.last).take();
+        let (window, _) = last.ok_or_else(|| other("No se pudo leer el panel de participantes de Zoom."))?;
+        Ok((window, person))
     }
 
     async fn menus(&self, panel: &WindowRef, config: &Config) -> Result<Vec<WindowRef>> {
@@ -256,18 +361,29 @@ impl Zoom {
         self.on_zoom(move |automation| press::press_button(automation, window, &prefix, &name, press)).await
     }
 
+    async fn press_to_open(&self, config: &Config, panel: &WindowRef, name: &str) -> Result<()> {
+        match config.zoom.menu_open {
+            ZoomAccess::UiAutomation => self.press_button(config, panel, name, ButtonPress::Invoke).await,
+            ZoomAccess::Msaa => {
+                let (window, prefix, name) = (panel.id, config.zoom.more_options.clone(), name.to_string());
+                self.on_zoom(move |_| msaa::press_menu_button(window, &prefix, &name)).await
+            }
+        }
+    }
+
     /// Opens the menu of one person, and only that one.
-    async fn open_menu(&self, config: &Config, id: &str) -> Result<OpenMenu> {
+    async fn open_menu(&self, config: &Config, id: &str, memory: &mut Memory, flag: &AtomicBool) -> Result<OpenMenu> {
         if config.zoom.menu_class.trim().is_empty() {
             return Err(other("Falta indicar en Configuración: clase de la ventana del menú de Zoom."));
         }
-        let (panel, person) = self.person(config, id).await?;
+        let (panel, person) = self.person(config, id, memory, flag).await?;
         if !self.menus(&panel, config).await?.is_empty() {
             return Err(other(
                 "Ya hay un menú abierto en el panel de participantes de Zoom. Ciérralo con Esc y vuelve a intentarlo.",
             ));
         }
-        let pressed = self.press_button(config, &panel, &person.name, ButtonPress::Invoke).await;
+        given_up(flag)?;
+        let pressed = self.press_to_open(config, &panel, &person.name).await;
         let menus = self.wait_for_menus(&panel, config, true).await?;
         let menu = match (pressed, menus.as_slice()) {
             (Ok(()), [menu]) => menu.clone(),
@@ -281,7 +397,10 @@ impl Zoom {
                 }
                 pressed?;
                 return Err(other(match menus.len() {
-                    0 => format!("Zoom no abrió el menú de {}.", person.name),
+                    0 => format!(
+                        "Zoom no abrió el menú de {}. Si pasa siempre, prueba la otra forma de abrirlo, en Configuración.",
+                        person.name
+                    ),
                     count => format!("Zoom abrió {count} menús en el panel de participantes. Ciérralos con Esc."),
                 }));
             }
@@ -340,9 +459,9 @@ impl Zoom {
 
     /// Opens the menu of one person, chooses what `action` needs, and leaves no menu open.
     async fn act(&self, config: &Config, id: &str, action: MenuAction, flag: &AtomicBool) -> Result<()> {
-        let _turn = self.menu_turn.lock().await;
+        let mut memory = self.turn.lock().await;
         given_up(flag)?;
-        let open = self.open_menu(config, id).await?;
+        let open = self.open_menu(config, id, &mut memory, flag).await?;
         let chosen = match self.read_menu(&open.menu).await {
             Ok(menu) => zoom_menu::choose(&menu, action, &config.zoom, &open.person),
             Err(error) => Err(error),
@@ -369,9 +488,9 @@ impl Zoom {
 
     /// Opens the menu of one person, reads it and closes it without choosing anything.
     async fn spotlighted(&self, config: &Config, id: &str, flag: &AtomicBool) -> Result<bool> {
-        let _turn = self.menu_turn.lock().await;
+        let mut memory = self.turn.lock().await;
         given_up(flag)?;
-        let open = self.open_menu(config, id).await?;
+        let open = self.open_menu(config, id, &mut memory, flag).await?;
         let read = match self.read_menu(&open.menu).await {
             Ok(menu) => zoom_menu::spotlighted(&menu, &config.zoom, &open.person),
             Err(error) => Err(error),
@@ -389,6 +508,12 @@ impl ZoomController for UiaZoom {
 
     async fn participants(&self, config: &Config) -> Result<ParticipantList> {
         Ok(self.0.read_panel(config).await?.1)
+    }
+
+    async fn search(&self, config: &Config, wanted: &Wanted) -> Result<ParticipantList> {
+        let mut memory = self.0.turn.lock().await;
+        let panel = RealPanel { zoom: &self.0, config, given_up: None, last: Mutex::default() };
+        zoom_search::search(&panel, &mut memory, wanted).await
     }
 
     async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool> {

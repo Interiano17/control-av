@@ -124,10 +124,14 @@ El estado debe estar en "Todo normal". Si no, pulsa **Restaurar**.
 - [ ] **Leer participantes** lista a los tres con su cámara (encendida o apagada), marca a la laptop y dice cuánto tardó.
 - [ ] El número coincide con el de "Participantes (N)" en Zoom.
 - [ ] Apaga la cámara del teléfono y vuelve a leer: el teléfono sale con la cámara apagada. Vuelve a encenderla.
+- [ ] **Nadie sale "con dudas"**, y la laptop sale marcada como "(esta laptop)". Si alguien sale con dudas, copia el texto exacto de "Aviso". Si la app dice que **no reconoció a nadie**, copia ese mensaje completo: no lleva nombres.
+- [ ] **Panel muy bajito:** haz el panel tan bajo que solo quepan una o dos personas y pulsa **Leer participantes**. La lista se mueve sola, sin que se mueva el ratón, y la app lee a **los tres**. Anota los segundos.
 
 ### 5.2 Actuar
 En "Persona que se prueba", elige el **teléfono**:
 - [ ] **¿Está destacado?** → "No está destacado, según su menú." El menú se abre y se cierra solo.
+  - Si dice que **Zoom no abrió el menú**, cambia en **Configuración → Zoom** "Cómo abrir el menú de un participante" a **UI Automation**, repite y anota cuál de las dos funcionó.
+- [ ] Con el **panel muy bajito** y esa persona fuera de la vista, **¿Está destacado?** mueve la lista hasta ella y funciona igual.
 - [ ] **Destacar** → Zoom destaca al teléfono, y la app dice "Está destacado, según su menú."
 - [ ] **¿Está destacado?** → "Está destacado".
 - [ ] Elige ahora **el otro dispositivo** → **Añadir destacado** → quedan **dos** destacados en Zoom.
@@ -188,6 +192,8 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] Los nombres aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
 - [ ] **Coincidencias dudosas:** si cambias en Zoom el nombre del otro dispositivo para que se parezca al del teléfono, la app pregunta en lugar de elegir sola.
 - [ ] Con **"(iPhone)"** u otro sufijo en el nombre de Zoom, la app lo encuentra igual.
+
+- [ ] **Con el panel muy bajito**, de una o dos filas: al **Preparar** dice "Buscando en la lista de Zoom…" y encuentra a los dos. Apaga y enciende sus cámaras: la app lo nota en unos segundos, moviendo la lista de uno al otro. **Iniciar** y **Terminar** funcionan igual.
 
 ### 7.3 Qué ventana captura la asignación *(pendiente)*
 - [ ] Con dos destacados y **nadie anclado**, mira qué muestra la **segunda ventana** de Zoom: ¿a los dos? Mira también la principal. Anota cuál conviene para la fuente de la asignación.
@@ -257,7 +263,17 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 
 ---
 
-## 13. Qué me mandas
+## 13. En una reunión grande
+
+La lista de participantes no debe caber en el panel. Mientras la app la recorre, no la muevas a mano.
+
+- [ ] Primero solo **Leer participantes**: ¿lee a todos los que dice "Participantes (N)"? Anota los segundos y si aparece el aviso de que puede faltar alguien.
+- [ ] Luego **¿Está destacado?** con alguien que esté al final de la lista. Anota cuánto tarda.
+- [ ] Cuando eso funcione, y en un momento que no afecte la reunión, una **asignación** completa.
+
+---
+
+## 14. Qué me mandas
 
 - Los ✅ y ❌ de cada sección, con lo que viste en los ❌.
 - El texto exacto de cualquier mensaje rojo de la app.

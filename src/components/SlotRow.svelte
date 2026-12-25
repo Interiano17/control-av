@@ -19,10 +19,12 @@
         return "Cámara encendida";
       case "cameraOff":
         return "Cámara apagada. Pídele que la encienda.";
+      case "searching":
+        return "Buscando en la lista de Zoom…";
       case "notFound":
         return "No está en la reunión con ese nombre.";
       case "outOfSight":
-        return "No se ve en el panel de Zoom. Desplaza la lista hasta que aparezca, o revisa el nombre.";
+        return "La app no lo ha visto en la lista de Zoom. Va a buscar otra vez. Revisa también el nombre.";
       case "sameAsOther":
         return "Es la misma persona que arriba. Revisa los nombres.";
       case "ambiguous":

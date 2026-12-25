@@ -7,7 +7,7 @@ use crate::platform::mock::{
     display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
     SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_OBS,
 };
-use crate::platform::{CaptureTarget, Shortcuts, Source};
+use crate::platform::{CaptureTarget, Participant, Shortcuts, Source};
 use crate::storage::test_dir;
 
 const JW: &str = SIMULATED_JW;
@@ -1403,12 +1403,13 @@ async fn somebody_out_of_sight_is_not_taken_for_gone() {
     for action in [Action::EndAssignment, Action::EndZoom, Action::Restore] {
         let lab = Lab::new();
         lab.go_to(Mode::AssignmentLive).await;
-        // Only our row, the first one, is still in sight.
+        // Only our row, the first one, is still in sight, and the list does not move.
         lab.system.set_in_sight(1);
+        lab.system.break_wheel();
         lab.run(action).await;
         let AppState::Error { step, message, .. } = lab.state() else { panic!("{action:?} should stop") };
         assert_eq!(step, "Quitar los destacados en Zoom");
-        assert!(message.contains("JOSÉ RAMÍREZ") && message.contains("desplaza la lista"), "{message}");
+        assert!(message.contains("JOSÉ RAMÍREZ") && message.contains("no pudo asegurar"), "{message}");
         assert_eq!(lab.system.spotlighted(), ["jose", "maria"], "still spotlighted, and the app says so");
     }
 }
@@ -1424,11 +1425,20 @@ async fn somebody_who_left_is_fine_when_the_whole_list_is_in_sight() {
     assert_eq!(lab.state(), AppState::Idle);
 }
 
+async fn wait_seconds(lab: &Lab, seconds: u64) {
+    // As the timer of the app does.
+    for _ in 0..seconds / 2 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        lab.engine.refresh().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn an_assignment_waits_for_somebody_out_of_sight() {
+async fn an_assignment_waits_for_somebody_who_cannot_be_seen() {
     let lab = Lab::new();
     lab.camera("jose", true);
     lab.system.set_in_sight(1);
+    lab.system.break_wheel();
     lab.engine.prepare(&["José Ramírez".into()]).await.unwrap();
     let snapshot = lab.engine.snapshot();
     assert_eq!(snapshot.slots[0].status, crate::names::SlotStatus::OutOfSight);
@@ -1437,6 +1447,92 @@ async fn an_assignment_waits_for_somebody_out_of_sight() {
     lab.system.set_in_sight(usize::MAX);
     lab.engine.refresh().await;
     assert!(lab.engine.snapshot().allowed.contains(&Action::StartAssignment));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_whole_assignment_with_a_panel_of_two_rows() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.camera("jose", true);
+    lab.engine.prepare(&["José Ramírez".into(), "María Torres".into()]).await.unwrap();
+    let seen = lab.seen.lock().unwrap().clone();
+    let searching = |snapshot: &Snapshot| {
+        snapshot.slots.iter().filter(|slot| slot.status == crate::names::SlotStatus::Searching).count()
+    };
+    assert_eq!(seen.iter().map(searching).max(), Some(2), "it does not say that they are not there yet");
+    let slots = lab.engine.snapshot().slots;
+    assert!(slots[0].ready().is_some());
+    assert!(matches!(slots[1].status, crate::names::SlotStatus::CameraOff { .. }));
+
+    // The list goes to where the person is, and there it sees the camera.
+    wait_seconds(&lab, 10).await;
+    assert!(lab.system.first_row() > 0);
+    lab.camera("maria", true);
+    wait_seconds(&lab, 10).await;
+    assert!(lab.engine.snapshot().allowed.contains(&Action::StartAssignment));
+
+    lab.run(Action::StartAssignment).await;
+    assert_eq!(lab.state(), Mode::AssignmentLive.into());
+    assert_eq!(lab.system.spotlighted(), ["jose", "maria"]);
+    lab.run(Action::EndAssignment).await;
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_who_joins_later_is_found_out_of_sight() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.engine.prepare(&["Pedro Salas".into()]).await.unwrap();
+    assert_eq!(lab.engine.snapshot().slots[0].status, crate::names::SlotStatus::NotFound);
+    let mut people = lab.system.simulator_state().participants;
+    let pedro = Participant { id: "pedro".into(), name: "Pedro Salas".into(), ..people[1].clone() };
+    people.push(pedro);
+    lab.system.set_participants(people);
+    lab.engine.refresh().await;
+    assert_eq!(lab.engine.snapshot().slots[0].status, crate::names::SlotStatus::OutOfSight, "not looked for yet");
+    wait_seconds(&lab, 14).await;
+    assert!(lab.engine.snapshot().slots[0].ready().is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_who_leaves_out_of_sight_stops_being_ready() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.camera("maria", true);
+    lab.engine.prepare(&["María Torres".into()]).await.unwrap();
+    assert!(lab.engine.snapshot().slots[0].ready().is_some());
+    let mut people = lab.system.simulator_state().participants;
+    people.retain(|person| person.id != "maria");
+    lab.system.set_participants(people);
+    wait_seconds(&lab, 26).await;
+    assert_eq!(lab.engine.snapshot().slots[0].status, crate::names::SlotStatus::NotFound);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_stops_the_search_in_the_list() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(1);
+    let engine = lab.engine.clone();
+    let preparing = tokio::spawn(async move { engine.prepare(&["María Torres".into()]).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(lab.engine.snapshot().slots[0].status, crate::names::SlotStatus::Searching);
+    lab.run(Action::CancelAssignment).await;
+    let row = lab.system.first_row();
+    assert!(row > 0, "it was moving the list");
+    preparing.await.unwrap().unwrap();
+    assert_eq!(lab.system.first_row(), row, "and it went no further");
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_zoom_test_goes_through_the_whole_list() {
+    let lab = Lab::trial();
+    lab.system.set_in_sight(2);
+    let reading = lab.engine.read_zoom().await.unwrap();
+    assert_eq!((reading.participants.len(), reading.total, reading.complete), (6, Some(6), true));
+    lab.system.break_wheel();
+    let reading = lab.engine.read_zoom().await.unwrap();
+    assert!(!reading.complete);
 }
 
 #[tokio::test(start_paused = true)]
