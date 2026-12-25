@@ -57,6 +57,14 @@ pub fn steps(action: Action, people: usize) -> Vec<Step> {
     }
 }
 
+/// Whose spotlights are removed.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose {
+    Own,
+    Assignees,
+    Both,
+}
+
 const BY_HAND: &str = "La app todavía no controla Zoom. Ese paso se hace a mano.";
 
 /// Everything a step needs, frozen when the button is pressed.
@@ -145,8 +153,8 @@ impl Step {
                 context.zoom()?.spotlight(&context.config, &own.id).await
             }
             Step::UnspotlightOwn => {
-                let own = context.own().await?;
-                context.unspotlight(|person| person.id == own.id).await
+                context.own().await?;
+                context.unspotlight(Whose::Own).await
             }
             Step::SpotlightAssignee(index) => {
                 let (person, zoom, config) = (context.assignee(index)?, context.zoom()?, &context.config);
@@ -156,12 +164,12 @@ impl Step {
                     zoom.add_spotlight(config, &person.id).await
                 }
             }
-            Step::UnspotlightAssignees => context.unspotlight(|person| context.is_assignee(person)).await,
+            Step::UnspotlightAssignees => context.unspotlight(Whose::Assignees).await,
             Step::UnspotlightAll => {
                 if !context.zoom()?.in_meeting(&context.config).await? {
                     return Ok(());
                 }
-                context.unspotlight(|person| context.is_assignee(person) || context.is_own(person)).await
+                context.unspotlight(Whose::Both).await
             }
             Step::CloseProjector => context.close_projector().await,
             Step::RaiseJwMedia => context.raise_on_tv(WindowRole::JwMedia).await,
@@ -179,8 +187,8 @@ impl Step {
                 context.zoom()?.spotlighted(&context.config, &own.id).await
             }
             Step::UnspotlightOwn => {
-                let own = context.own().await?;
-                context.none_spotlighted(|person| person.id == own.id).await
+                context.own().await?;
+                context.none_spotlighted(Whose::Own).await
             }
             Step::SpotlightAssignee(index) => {
                 // With two people, the first one must still be there after adding the second.
@@ -191,12 +199,12 @@ impl Step {
                 }
                 Ok(true)
             }
-            Step::UnspotlightAssignees => context.none_spotlighted(|person| context.is_assignee(person)).await,
+            Step::UnspotlightAssignees => context.none_spotlighted(Whose::Assignees).await,
             Step::UnspotlightAll => {
                 if !context.zoom()?.in_meeting(&context.config).await? {
                     return Ok(true);
                 }
-                context.none_spotlighted(|person| context.is_assignee(person) || context.is_own(person)).await
+                context.none_spotlighted(Whose::Both).await
             }
             Step::CloseProjector => Ok(context.projectors().await?.1.on_tv.is_empty()),
             Step::RaiseJwMedia => context.on_top_of_tv(WindowRole::JwMedia).await,
@@ -426,29 +434,35 @@ impl Context {
         self.assignees.get(index).ok_or_else(|| other("Falta elegir a la persona."))
     }
 
-    fn is_assignee(&self, person: &Participant) -> bool {
-        self.assignees.iter().any(|assignee| assignee.id == person.id)
-    }
-
-    fn is_own(&self, person: &Participant) -> bool {
-        person.me
-    }
-
     async fn own(&self) -> Result<Participant> {
         own_participant(&self.platform, &self.config).await
     }
 
-    /// The people in the meeting that this is about. Someone who already left has no spotlight.
-    async fn present(&self, belongs: impl Fn(&Participant) -> bool) -> Result<Vec<Participant>> {
-        let people = self.zoom()?.participants(&self.config).await?;
-        Ok(people.into_iter().filter(|person| belongs(person)).collect())
+    /// The people in the meeting that this is about. Someone who already left has no spotlight, but
+    /// only the whole list says that: with somebody out of sight in the panel, it is an error.
+    async fn present(&self, whose: Whose) -> Result<Vec<Participant>> {
+        let list = self.zoom()?.participants(&self.config).await?;
+        let assignees: &[Candidate] = if whose == Whose::Own { &[] } else { &self.assignees };
+        let own = whose != Whose::Assignees;
+        if !list.complete() {
+            let in_list = |id: &str| list.people.iter().any(|person| person.id == id);
+            if let Some(missing) = assignees.iter().find(|assignee| !in_list(&assignee.id)) {
+                return Err(PlatformError::ParticipantOutOfSight(missing.name.clone()));
+            }
+            if own && !list.people.iter().any(|person| person.me) {
+                return Err(PlatformError::ParticipantOutOfSight("Esta laptop".into()));
+            }
+        }
+        let belongs =
+            |person: &Participant| (own && person.me) || assignees.iter().any(|assignee| assignee.id == person.id);
+        Ok(list.people.into_iter().filter(belongs).collect())
     }
 
     /// Removes the spotlights that are still on. Ones already removed by hand are fine. The list does
     /// not say who is spotlighted, so each menu is asked.
-    async fn unspotlight(&self, belongs: impl Fn(&Participant) -> bool) -> Result<()> {
+    async fn unspotlight(&self, whose: Whose) -> Result<()> {
         let zoom = self.zoom()?;
-        for person in self.present(belongs).await? {
+        for person in self.present(whose).await? {
             if zoom.spotlighted(&self.config, &person.id).await? {
                 zoom.remove_spotlight(&self.config, &person.id).await?;
             }
@@ -456,9 +470,9 @@ impl Context {
         Ok(())
     }
 
-    async fn none_spotlighted(&self, belongs: impl Fn(&Participant) -> bool) -> Result<bool> {
+    async fn none_spotlighted(&self, whose: Whose) -> Result<bool> {
         let zoom = self.zoom()?;
-        for person in self.present(belongs).await? {
+        for person in self.present(whose).await? {
             if zoom.spotlighted(&self.config, &person.id).await? {
                 return Ok(false);
             }
@@ -473,11 +487,13 @@ fn zoom_of(platform: &Platform) -> Result<&Arc<dyn ZoomController>> {
 
 /// This laptop in the participants list: the row that Zoom marks "yo".
 pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Participant> {
-    let people = zoom_of(platform)?.participants(config).await?;
-    let mut found = people.into_iter().filter(|person| person.me);
+    let list = zoom_of(platform)?.participants(config).await?;
+    let complete = list.complete();
+    let mut found = list.people.into_iter().filter(|person| person.me);
     match (found.next(), found.next()) {
         (Some(own), None) => Ok(own),
         (Some(_), Some(_)) => Err(other("Zoom marca más de un participante como esta laptop.")),
+        (None, _) if !complete => Err(PlatformError::ParticipantOutOfSight("Esta laptop".into())),
         (None, _) => Err(other(format!(
             "No se encontró a esta laptop en el panel de participantes de Zoom (la fila marcada «{}»).",
             config.zoom.me_marker.trim()

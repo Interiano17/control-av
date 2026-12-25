@@ -19,6 +19,8 @@
   /** The app never acts on someone it doubts. */
   const usable = $derived(reading?.participants.filter((person) => person.doubt == null) ?? []);
 
+  const hidden = $derived(Math.max(0, (reading?.total ?? 0) - (reading?.participants.length ?? 0)));
+
   async function read() {
     busy = true;
     problem = null;
@@ -58,9 +60,14 @@
     <p class="bad" role="status">Zoom no está en una reunión.</p>
   {:else if reading}
     <p role="status">
-      {reading.participants.length}
-      {reading.participants.length === 1 ? "participante" : "participantes"}, leídos en {seconds(reading.milliseconds)} s.
+      {reading.participants.length}{hidden > 0 ? ` de ${reading.total}` : ""}
+      {reading.participants.length === 1 && hidden === 0 ? "participante" : "participantes"}, leídos en {seconds(
+        reading.milliseconds,
+      )} s.
     </p>
+    {#if hidden > 0}
+      <p class="muted">Zoom solo le muestra a la app las filas que están a la vista en el panel.</p>
+    {/if}
     <table>
       <thead>
         <tr><th scope="col">Nombre</th><th scope="col">Cámara</th><th scope="col">Aviso</th></tr>

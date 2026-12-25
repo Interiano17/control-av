@@ -94,6 +94,8 @@ pub enum PlatformError {
     NotInMeeting,
     #[error("No se encontró a {0} en la reunión.")]
     ParticipantNotFound(String),
+    #[error("{0} no se ve en el panel de participantes de Zoom. La app solo ve a quienes están a la vista: desplaza la lista hasta que aparezca.")]
+    ParticipantOutOfSight(String),
     #[error("{0} tiene la cámara apagada. Zoom solo puede destacar a alguien con la cámara encendida.")]
     CameraOff(String),
     #[error("{0}")]
@@ -165,6 +167,21 @@ pub struct Participant {
     pub video_on: bool,
     /// Why the app must not act on this person, in words for the volunteer.
     pub doubt: Option<String>,
+}
+
+/// The participants that can be read. Zoom only shows the rows that are in sight in its panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParticipantList {
+    pub people: Vec<Participant>,
+    /// How many Zoom says there are, or `None` if it is not known.
+    pub total: Option<usize>,
+}
+
+impl ParticipantList {
+    /// Only then somebody who is not in it is not in the meeting.
+    pub fn complete(&self) -> bool {
+        self.total.is_some_and(|total| self.people.len() >= total)
+    }
 }
 
 #[async_trait]
@@ -246,7 +263,7 @@ pub trait ZoomController: Send + Sync {
     async fn in_meeting(&self, config: &Config) -> Result<bool>;
     /// Reads the participants panel, and refuses if it is on the screen of the TVs or of the timer
     /// (`zoom_panel::locate`).
-    async fn participants(&self, config: &Config) -> Result<Vec<Participant>>;
+    async fn participants(&self, config: &Config) -> Result<ParticipantList>;
     /// Whether one person is spotlighted. The list does not say it: the real one opens the menu of
     /// that person, reads it and closes it without choosing anything.
     ///

@@ -12,6 +12,7 @@ use crate::platform::mock::{
     SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_MEETING_CLASS, SIMULATED_OBS, SIMULATED_PROJECTOR_SCENE,
     SIMULATED_SPEAKER_SOURCE, SIMULATED_TOOLBAR_CLASS, SIMULATED_ZOOM,
 };
+use crate::platform::zoom_panel::split_count;
 use crate::platform::{Display, PlatformError, Source, Sources, ZoomUse};
 use crate::storage::{self, Loaded};
 
@@ -278,9 +279,17 @@ impl WindowsConfig {
         match role {
             WindowRole::ZoomMain => meeting(&self.zoom_main, true),
             WindowRole::ZoomSecond => meeting(&self.zoom_second, false),
-            WindowRole::ZoomParticipants => self.zoom_participants.clone(),
+            WindowRole::ZoomParticipants => {
+                let title = split_count(&self.zoom_participants.title).0.into();
+                WindowPattern { title, ..self.zoom_participants.clone() }
+            }
             WindowRole::JwMedia => self.jw_media.clone(),
         }
+    }
+
+    /// Leaves out of the title of the participants panel how many there were when it was chosen.
+    pub fn forget_count(&mut self) {
+        self.zoom_participants.title = self.pattern(WindowRole::ZoomParticipants).title;
     }
 }
 

@@ -294,6 +294,8 @@ export type Slot = {
 };
 
 export type SlotStatus = { kind: "notFound" } | 
+/**  Not among the rows of the panel in sight, and there are more. */
+{ kind: "outOfSight" } | 
 /**  The volunteer has to choose. The app never guesses. */
 { kind: "ambiguous"; candidates: Candidate[] } | 
 /**  Both names point to the same person. */
@@ -452,6 +454,8 @@ export type ZoomConfig = {
 export type ZoomReading = {
 	inMeeting: boolean,
 	participants: Participant[],
+	/**  How many Zoom says there are. It only shows the ones in sight. */
+	total?: number | null,
 	/**  How long reading the panel took, to know how it goes with many participants. */
 	milliseconds: number,
 };

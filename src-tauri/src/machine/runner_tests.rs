@@ -1399,6 +1399,56 @@ async fn somebody_with_a_doubt_is_never_spotlighted_or_touched() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn somebody_out_of_sight_is_not_taken_for_gone() {
+    for action in [Action::EndAssignment, Action::EndZoom, Action::Restore] {
+        let lab = Lab::new();
+        lab.go_to(Mode::AssignmentLive).await;
+        // Only our row, the first one, is still in sight.
+        lab.system.set_in_sight(1);
+        lab.run(action).await;
+        let AppState::Error { step, message, .. } = lab.state() else { panic!("{action:?} should stop") };
+        assert_eq!(step, "Quitar los destacados en Zoom");
+        assert!(message.contains("JOSÉ RAMÍREZ") && message.contains("desplaza la lista"), "{message}");
+        assert_eq!(lab.system.spotlighted(), ["jose", "maria"], "still spotlighted, and the app says so");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_who_left_is_fine_when_the_whole_list_is_in_sight() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    let mut people = lab.system.simulator_state().participants;
+    people.retain(|person| person.id != "jose");
+    lab.system.set_participants(people);
+    lab.run(Action::EndAssignment).await;
+    assert_eq!(lab.state(), AppState::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assignment_waits_for_somebody_out_of_sight() {
+    let lab = Lab::new();
+    lab.camera("jose", true);
+    lab.system.set_in_sight(1);
+    lab.engine.prepare(&["José Ramírez".into()]).await.unwrap();
+    let snapshot = lab.engine.snapshot();
+    assert_eq!(snapshot.slots[0].status, crate::names::SlotStatus::OutOfSight);
+    assert!(!snapshot.allowed.contains(&Action::StartAssignment));
+
+    lab.system.set_in_sight(usize::MAX);
+    lab.engine.refresh().await;
+    assert!(lab.engine.snapshot().allowed.contains(&Action::StartAssignment));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_number_of_participants_is_not_saved_in_the_title_of_the_panel() {
+    let lab = Lab::new();
+    let mut config = lab.engine.config();
+    config.windows.zoom_participants.title = "Participantes (52)".into();
+    lab.engine.save_config(config).await.unwrap();
+    assert_eq!(lab.engine.config().windows.zoom_participants.title, "Participantes");
+}
+
+#[tokio::test(start_paused = true)]
 async fn our_spotlight_replaces_the_one_of_the_speaker() {
     let lab = Lab::trial();
     lab.engine.test_zoom("carlos".into(), crate::machine::runner::zoom_test::ZoomTest::Spotlight).await.unwrap();

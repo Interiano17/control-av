@@ -7,7 +7,9 @@
 
 use crate::config::{Config, WindowPattern, WindowRole, ZoomConfig};
 use crate::platform::desk::Area;
-use crate::platform::{Display, Displays, Participant, PlatformError, Result, WindowManager, WindowRef};
+use crate::platform::{
+    Display, Displays, Participant, ParticipantList, PlatformError, Result, WindowManager, WindowRef,
+};
 
 /// The types of element that matter. The rest are `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,16 @@ pub struct Node {
 
 fn other(message: impl Into<String>) -> PlatformError {
     PlatformError::Other(message.into())
+}
+
+/// "Participantes (52)" gives "Participantes" and 52: the number changes when somebody comes or goes.
+pub fn split_count(title: &str) -> (&str, Option<usize>) {
+    let title = title.trim();
+    let parts = title.strip_suffix(')').and_then(|rest| rest.rsplit_once('('));
+    match parts.and_then(|(name, count)| Some((name.trim_end(), count.trim().parse().ok()?))) {
+        Some((name, count)) => (name, Some(count)),
+        None => (title, None),
+    }
 }
 
 /// Any meeting window of Zoom, the main one or the second one.
@@ -94,15 +106,17 @@ pub fn usable(person: Participant) -> Result<Participant> {
 }
 
 /// The person to act on, in a list just read.
-pub fn person_to_act_on(people: Vec<Participant>, id: &str) -> Result<Participant> {
-    let mut found = people.into_iter().filter(|person| person.id == id);
+pub fn person_to_act_on(list: ParticipantList, id: &str) -> Result<Participant> {
+    let complete = list.complete();
+    let mut found = list.people.into_iter().filter(|person| person.id == id);
     match (found.next(), found.next()) {
         (Some(person), None) => usable(person),
         (Some(person), Some(_)) => Err(other(format!(
             "La app no puede usar a {} en Zoom. Hay otro participante con el mismo nombre.",
             person.name
         ))),
-        (None, _) => Err(PlatformError::ParticipantNotFound(id.into())),
+        (None, _) if complete => Err(PlatformError::ParticipantNotFound(id.into())),
+        (None, _) => Err(PlatformError::ParticipantOutOfSight(id.into())),
     }
 }
 

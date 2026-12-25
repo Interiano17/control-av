@@ -239,6 +239,18 @@ fn on(index: u32, x: i32, width: i32) -> Area {
     Area { x: display(index).x + x, y: 100, width, height: 500 }
 }
 
+#[test]
+fn the_count_is_not_part_of_the_title() {
+    assert_eq!(split_count("Participantes (52)"), ("Participantes", Some(52)));
+    for title in ["Participantes", "Participantes (simulado)", "Participantes ()", ""] {
+        assert_eq!(split_count(title), (title, None));
+    }
+    // One saved with the number of another day still finds the panel.
+    let mut config = Config::simulated();
+    config.windows.zoom_participants.title = "Participantes (3)".into();
+    assert_eq!(config.windows.pattern(WindowRole::ZoomParticipants).title, "Participantes");
+}
+
 #[tokio::test]
 async fn the_panel_is_never_used_on_the_tvs_or_the_timer() {
     let mock = MockSystem::new(Duration::ZERO);

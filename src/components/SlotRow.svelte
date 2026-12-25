@@ -21,6 +21,8 @@
         return "Cámara apagada. Pídele que la encienda.";
       case "notFound":
         return "No está en la reunión con ese nombre.";
+      case "outOfSight":
+        return "No se ve en el panel de Zoom. Desplaza la lista hasta que aparezca, o revisa el nombre.";
       case "sameAsOther":
         return "Es la misma persona que arriba. Revisa los nombres.";
       case "ambiguous":

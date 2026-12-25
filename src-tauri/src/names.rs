@@ -43,6 +43,8 @@ impl From<&Participant> for Candidate {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SlotStatus {
     NotFound,
+    /// Not among the rows of the panel in sight, and there are more.
+    OutOfSight,
     /// The volunteer has to choose. The app never guesses.
     Ambiguous {
         candidates: Vec<Candidate>,
@@ -76,6 +78,13 @@ impl Slot {
             SlotStatus::Ready { participant } => Some(participant),
             _ => None,
         }
+    }
+}
+
+/// With an incomplete list, nobody can say that a person is not in the meeting.
+pub fn doubt_absences(slots: &mut [Slot]) {
+    for slot in slots.iter_mut().filter(|slot| slot.status == SlotStatus::NotFound) {
+        slot.status = SlotStatus::OutOfSight;
     }
 }
 

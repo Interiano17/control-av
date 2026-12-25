@@ -30,7 +30,9 @@ use crate::config::{Config, MenuClose};
 use crate::platform::timer_guard::TimerGuard;
 use crate::platform::zoom_menu::{self, MenuAction};
 use crate::platform::zoom_panel::{self, Node};
-use crate::platform::{Displays, Participant, PlatformError, Result, WindowManager, WindowRef, ZoomController};
+use crate::platform::{
+    Displays, Participant, ParticipantList, PlatformError, Result, WindowManager, WindowRef, ZoomController,
+};
 use press::ButtonPress;
 
 /// Less than the limit of the reads that wait for it, so this one gives the reason.
@@ -216,13 +218,20 @@ impl Zoom {
         result
     }
 
-    /// The panel, where the app may use it, and the person read again in it, without any doubt.
-    async fn person(&self, config: &Config, id: &str) -> Result<(WindowRef, Participant)> {
+    /// The panel, where the app may use it, and who is in sight in it.
+    async fn read_panel(&self, config: &Config) -> Result<(WindowRef, ParticipantList)> {
         let panel = zoom_panel::locate(self.windows.as_ref(), self.displays.as_ref(), config, true).await?;
         let window = panel.id;
         let tree = self.on_zoom(move |automation| tree::read(automation, window)).await?;
-        let person = zoom_panel::person_to_act_on(zoom_panel::participants(&tree, &config.zoom)?, id)?;
-        Ok((panel, person))
+        let people = zoom_panel::participants(&tree, &config.zoom)?;
+        let total = zoom_panel::split_count(&panel.title).1;
+        Ok((panel, ParticipantList { people, total }))
+    }
+
+    /// The panel and the person read again in it, without any doubt.
+    async fn person(&self, config: &Config, id: &str) -> Result<(WindowRef, Participant)> {
+        let (panel, list) = self.read_panel(config).await?;
+        Ok((panel, zoom_panel::person_to_act_on(list, id)?))
     }
 
     async fn menus(&self, panel: &WindowRef, config: &Config) -> Result<Vec<WindowRef>> {
@@ -378,11 +387,8 @@ impl ZoomController for UiaZoom {
         Ok(!self.0.windows.find_all(&pattern).await?.is_empty())
     }
 
-    async fn participants(&self, config: &Config) -> Result<Vec<Participant>> {
-        let zoom = &self.0;
-        let panel = zoom_panel::locate(zoom.windows.as_ref(), zoom.displays.as_ref(), config, true).await?;
-        let tree = zoom.on_zoom(move |automation| tree::read(automation, panel.id)).await?;
-        zoom_panel::participants(&tree, &config.zoom)
+    async fn participants(&self, config: &Config) -> Result<ParticipantList> {
+        Ok(self.0.read_panel(config).await?.1)
     }
 
     async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool> {

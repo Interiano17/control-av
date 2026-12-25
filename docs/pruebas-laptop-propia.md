@@ -58,7 +58,7 @@ Abre **Configuración**:
 - [ ] **OBS:** escribe la dirección, el puerto y la contraseña, y guarda. Vuelve a entrar y elige las tres escenas y las tres fuentes de la escena del proyector: la de JW Library, la del discursante y la de la asignación.
 - [ ] **Ventanas:** elige de la lista la ventana principal de Zoom, la segunda ventana, el panel de participantes y la ventana multimedia de JW Library.
   - En la multimedia de JW Library sirve cualquiera de sus dos ventanas, porque son iguales. El título que le pone la app es "JW Library - Teles".
-  - En el panel, si el título trae el número ("Participantes (3)"), deja solo la parte que no cambia.
+  - En el panel no importa el número del título ("Participantes (3)"): la app lo quita al guardar.
 - [ ] **Textos de Zoom:** déjalos como vienen. En "Cómo cerrar el menú sin elegir nada" debe decir **"Cerrar la ventana del menú"**.
 - [ ] **Teclas rápidas:** deja F1 a F4 por ahora.
 - [ ] Guarda, cierra la app y vuelve a abrirla: todo lo que elegiste sigue ahí.

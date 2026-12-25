@@ -380,7 +380,8 @@ async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
     )
     .await?;
     let Some(zoom) = &platform.zoom else { return Ok(place) };
-    let people = zoom.participants(config).await?;
+    let list = zoom.participants(config).await?;
+    let people = &list.people;
     if people.is_empty() {
         return other(format!(
             "{place}, pero la app no reconoce a ningún participante. Revisa en Configuración el texto «{}».",
@@ -388,9 +389,10 @@ async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
         ));
     }
     let doubts = people.iter().filter(|person| person.doubt.is_some()).count();
-    let read = match people.len() {
-        1 => "1 participante".to_string(),
-        count => format!("{count} participantes"),
+    let read = match (people.len(), list.total) {
+        (count, Some(total)) if count < total => format!("{count} de {total} participantes, los que están a la vista"),
+        (1, _) => "1 participante".to_string(),
+        (count, _) => format!("{count} participantes"),
     };
     match doubts {
         0 => Ok(format!("{place}. Lee {read}")),

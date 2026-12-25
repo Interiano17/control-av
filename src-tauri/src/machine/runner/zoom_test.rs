@@ -51,6 +51,8 @@ fn said(spotlighted: bool) -> &'static str {
 pub struct ZoomReading {
     pub in_meeting: bool,
     pub participants: Vec<Participant>,
+    /// How many Zoom says there are. It only shows the ones in sight.
+    pub total: Option<u32>,
     /// How long reading the panel took, to know how it goes with many participants.
     pub milliseconds: u32,
 }
@@ -66,12 +68,13 @@ impl Engine {
         let config = self.config();
         let in_meeting = within(READ_LIMIT, zoom.in_meeting(&config)).await.map_err(|error| error.to_string())?;
         if !in_meeting {
-            return Ok(ZoomReading { in_meeting, participants: vec![], milliseconds: 0 });
+            return Ok(ZoomReading { in_meeting, participants: vec![], total: None, milliseconds: 0 });
         }
         let start = Instant::now();
-        let participants = within(READ_LIMIT, zoom.participants(&config)).await.map_err(|error| error.to_string())?;
+        let list = within(READ_LIMIT, zoom.participants(&config)).await.map_err(|error| error.to_string())?;
         let milliseconds = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(ZoomReading { in_meeting, participants, milliseconds })
+        let total = list.total.and_then(|total| u32::try_from(total).ok());
+        Ok(ZoomReading { in_meeting, participants: list.people, total, milliseconds })
     }
 
     /// One action on one person, checked by opening the menu again. Returns what was seen.

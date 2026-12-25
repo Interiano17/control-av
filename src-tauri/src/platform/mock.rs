@@ -59,6 +59,8 @@ struct World {
     kept: Kept,
     in_meeting: bool,
     participants: Vec<Participant>,
+    /// How many rows of the panel are in sight. The rest are not read, as in the real one.
+    in_sight: usize,
     /// Who is spotlighted, in the order it happened.
     spotlights: Vec<String>,
     fault: Option<Fault>,
@@ -321,6 +323,7 @@ impl MockSystem {
                     person("jose", "JOSÉ RAMÍREZ", false),
                     person("maria", "Hna. María Torres", false),
                 ],
+                in_sight: usize::MAX,
                 spotlights: vec![],
                 fault: None,
                 changes: Vec::new(),
@@ -486,6 +489,11 @@ impl MockSystem {
     }
 
     #[cfg(test)]
+    pub fn set_in_sight(&self, rows: usize) {
+        self.world().in_sight = rows;
+    }
+
+    #[cfg(test)]
     pub fn spotlighted(&self) -> Vec<String> {
         self.world().spotlights.clone()
     }
@@ -602,6 +610,11 @@ impl World {
         Ok(())
     }
 
+    fn list(&self) -> ParticipantList {
+        let people = self.participants.iter().take(self.in_sight).cloned().collect();
+        ParticipantList { people, total: Some(self.participants.len()) }
+    }
+
     fn participant(&self, id: &str) -> Result<Participant> {
         self.meeting()?;
         let person = self.participants.iter().find(|person| person.id == id);
@@ -615,8 +628,8 @@ impl MockSystem {
     async fn person_to_act_on(&self, config: &Config, id: &str) -> Result<Participant> {
         self.world().meeting()?;
         zoom_panel::locate(self, self, config, false).await?;
-        let people = self.world().participants.clone();
-        zoom_panel::person_to_act_on(people, id)
+        let list = self.world().list();
+        zoom_panel::person_to_act_on(list, id)
     }
 
     async fn act_on(&self, config: &Config, id: &str, action: MenuAction, what: &'static str) -> Result<()> {
@@ -876,12 +889,12 @@ impl ZoomController for MockSystem {
     }
 
     /// The same rule as the real one about where the panel may be.
-    async fn participants(&self, config: &Config) -> Result<Vec<Participant>> {
+    async fn participants(&self, config: &Config) -> Result<ParticipantList> {
         self.world().meeting()?;
         super::zoom_panel::locate(self, self, config, false).await?;
         let world = self.world();
         world.meeting()?;
-        Ok(world.participants.clone())
+        Ok(world.list())
     }
 
     async fn spotlighted(&self, config: &Config, id: &str) -> Result<bool> {

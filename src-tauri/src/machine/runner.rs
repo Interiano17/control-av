@@ -15,8 +15,8 @@ use super::{jw_windows, zoom_windows};
 use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile, WindowRole};
-use crate::names::{resolve, Candidate, Slot};
-use crate::platform::{Display, Platform, Sources, WindowInfo, ZoomUse};
+use crate::names::{doubt_absences, resolve, Candidate, Slot};
+use crate::platform::{Display, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
 
 mod updates;
 pub mod window_test;
@@ -380,7 +380,7 @@ impl Engine {
         // If Zoom cannot be read nobody counts as ready, so the assignment cannot start.
         let participants = match &self.platform.zoom {
             Some(zoom) if preparing => within(READ_LIMIT, zoom.participants(&config)).await.unwrap_or_default(),
-            _ => vec![],
+            _ => ParticipantList::default(),
         };
 
         let changed = {
@@ -395,7 +395,10 @@ impl Engine {
             // The state may have moved on while reading.
             let still_preparing = inner.state == AppState::AssignmentPreparing && inner.running.is_none();
             if preparing && still_preparing && inner.names == names {
-                let slots = resolve(&names, &inner.chosen, &participants);
+                let mut slots = resolve(&names, &inner.chosen, &participants.people);
+                if !participants.complete() {
+                    doubt_absences(&mut slots);
+                }
                 changed |= inner.slots != slots;
                 inner.slots = slots;
             }
@@ -595,6 +598,7 @@ impl Engine {
         }
         let displays = within(READ_LIMIT, self.platform.displays.list()).await.unwrap_or_default();
         config.displays.update_numbers(&displays);
+        config.windows.forget_count();
         {
             let mut inner = self.inner();
             if inner.busy() {
