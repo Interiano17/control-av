@@ -6,13 +6,14 @@ mod events;
 mod machine;
 mod names;
 mod platform;
+mod session;
 mod storage;
 mod updater;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{Manager, WindowEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
 use config::Config;
@@ -57,10 +58,21 @@ fn ipc() -> Builder<tauri::Wry> {
         .mocks()
 }
 
+/// Opening the app again brings the one already open to the front.
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let ipc = ipc();
     tauri::Builder::default()
+        // Goes first, so a second copy closes before it reads or changes anything. The trial app has
+        // another identifier and does not count as a copy.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main_window(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(ipc.invoke_handler())
         .on_window_event(|window, event| {

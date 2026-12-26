@@ -209,6 +209,13 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **Cerrar la app con el proyector abierto:** pregunta "¿Cerrar el proyector y dejar JW Library en las teles?".
   - "Sí, cerrar el proyector" hace lo mismo que Terminar con Zoom y luego se cierra.
   - "No, dejarlo abierto" se cierra y deja el proyector.
+- [ ] **La app se cierra con algo en curso:** con una asignación de dos en las teles, ciérrala desde el **Administrador de tareas** (Finalizar tarea) y vuelve a abrirla:
+  - dice en rojo "La app se cerró durante una asignación con…", con los dos nombres y la hora;
+  - no cambia nada en las teles ni en Zoom hasta que pulses un botón;
+  - **Restaurar** quita **los dos destacados** y deja JW Library en las teles.
+- [ ] Repite lo anterior con **Terminar con Zoom**, y otra vez con **Ya está todo normal** (este no cambia nada; quita los destacados a mano).
+- [ ] Ciérrala igual **a media acción**, justo después de pulsar **Iniciar asignación**. Al abrirla también avisa, y Restaurar deja todo normal.
+- [ ] **Abrir la app dos veces:** con la app minimizada, ábrela otra vez. No aparece una segunda ventana: se muestra la que ya estaba.
 - [ ] **JW Library "siempre encima"** *(pendiente)*: mientras el proyector está abierto, ¿la ventana multimedia de JW Library se ve alguna vez por encima de él? Debe quedar tapada.
 - [ ] **Proyector fuera de las teles:** abre a mano en OBS un proyector a pantalla completa en la laptop. "Revisar sistema" avisa ("Hay un proyector de OBS en … Ciérralo con Esc"), y la app no lo cierra. Ciérralo tú.
 

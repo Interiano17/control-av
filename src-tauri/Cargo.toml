@@ -27,6 +27,7 @@ specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 specta-typescript = "0.0.16"
 tauri = { version = "2.13", features = [] }
 tauri-plugin-global-shortcut = { version = "2.4", optional = true }
+tauri-plugin-single-instance = "2.5"
 tauri-plugin-updater = "2.14"
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 thiserror = "2"

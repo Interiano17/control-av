@@ -24,6 +24,8 @@
         <h1>{stateTitle(snapshot.state)}</h1>
         {#if snapshot.state.kind === "error"}
           <p>La app se detuvo. Abajo dice qué falta.</p>
+        {:else if snapshot.state.kind === "interrupted"}
+          <p>Abajo dice qué hacer.</p>
         {:else}
           <p>En las teles: {modeTexts[snapshot.state.kind].onTv}</p>
         {/if}
@@ -77,7 +79,8 @@
     background: #33414f;
   }
 
-  .bar.error {
+  .bar.error,
+  .bar.interrupted {
     background: #b3261e;
   }
 

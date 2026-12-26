@@ -14,6 +14,27 @@ export const modeTexts: Record<Mode, ModeText> = {
   zoomEnded: { title: "Zoom terminado", onTv: "JW Library, sin proyector" },
 };
 
+/** What was going on when the app was closed. Neither says what is on the TVs now: the app does not know. */
+export const interruptedTitles: Record<Mode, string> = {
+  idle: "La app se cerró sin terminar lo que hacía",
+  speakerOnTv: "La app se cerró mientras mostraba al discursante",
+  imageShown: "La app se cerró mientras mostraba una imagen",
+  assignmentPreparing: "La app se cerró mientras preparaba una asignación",
+  assignmentLive: "La app se cerró durante una asignación",
+  zoomEnded: "La app se cerró sin terminar lo que hacía",
+};
+
+const dateFormat = new Intl.DateTimeFormat("es-MX", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+
+export const dateAndTime = (date: string): string => dateFormat.format(new Date(date));
+
 export const windowRoles: [WindowRole, string][] = [
   ["zoomMain", "Ventana principal de Zoom"],
   ["zoomSecond", "Segunda ventana de Zoom"],
@@ -40,5 +61,8 @@ export function banner({ obs, windows, zoom }: Sources): { kind: "simulated" | "
   return { kind: "simulated", text: "MODO SIMULADO: no controla OBS, Zoom ni las teles de verdad" };
 }
 
-export const stateTitle = (state: AppState): string =>
-  state.kind === "error" ? "Hay un paso sin terminar" : modeTexts[state.kind].title;
+export function stateTitle(state: AppState): string {
+  if (state.kind === "error") return "Hay un paso sin terminar";
+  if (state.kind === "interrupted") return "La app se cerró sin terminar";
+  return modeTexts[state.kind].title;
+}

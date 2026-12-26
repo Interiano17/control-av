@@ -86,13 +86,19 @@ export type Action = "putSpeaker" | "endSpeech" | "showImage" | "hideImage" | "p
 /**  "Terminar con Zoom". */
 "endZoom" | 
 /**  "Ya lo terminé a mano". */
-"confirmManual";
+"confirmManual" | 
+/**  "Ya está todo normal", after the app was closed with something going on. */
+"confirmNormal";
 
 export type AppState = { kind: "idle" } | { kind: "speakerOnTv" } | { kind: "imageShown" } | { kind: "assignmentPreparing" } | { kind: "assignmentLive" } | { kind: "zoomEnded" } | { kind: "error"; step: string; message: string; 
 /**  The failed step and the ones after it, to finish by hand. */
 remaining: string[]; 
 /**  Where "Ya lo terminé a mano" leads. */
-target: Mode };
+target: Mode } | 
+/**  The app was closed with something going on. It touches nothing until a button is pressed. */
+{ kind: "interrupted"; 
+/**  `None` when the file could not be read, so nobody knows who was spotlighted. */
+session?: Session | null };
 
 export type Candidate = {
 	id: string,
@@ -259,6 +265,14 @@ export type RunningStep = {
 	total: number,
 };
 
+export type Session = {
+	during: Mode,
+	/**  Who the app spotlighted, or was about to. */
+	people: Candidate[],
+	/**  When the last button was pressed, in RFC 3339. */
+	since: string,
+};
+
 /**  Keys written like `F1` or `Ctrl+F1`. Empty means no shortcut. */
 export type ShortcutConfig = {
 	showImage: string,
@@ -321,6 +335,8 @@ export type Snapshot = {
 	zoomTitleProblem?: string | null,
 	/**  The same for the window of JW Library for the TVs. */
 	jwTitleProblem?: string | null,
+	/**  Why the file of what is going on could not be saved or deleted. It blocks nothing. */
+	sessionProblem?: string | null,
 	update?: UpdateOffer | null,
 	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
 	zoomTask?: string | null,

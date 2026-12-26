@@ -1,5 +1,7 @@
 //! Whole sequences against the simulated system. Time is paused, so timeouts are instant.
 
+use std::path::PathBuf;
+
 use super::*;
 use crate::checks::CheckStatus;
 use crate::config::ShortcutConfig;
@@ -24,6 +26,7 @@ struct Lab {
     engine: Arc<Engine>,
     system: Arc<MockSystem>,
     seen: Arc<Mutex<Vec<Snapshot>>>,
+    dir: PathBuf,
 }
 
 impl Lab {
@@ -40,8 +43,27 @@ impl Lab {
         let seen: Arc<Mutex<Vec<Snapshot>>> = Arc::default();
         let sink = seen.clone();
         let platform = edit(system.platform());
-        let engine = Engine::new(platform, &test_dir(), config, move |snapshot| sink.lock().unwrap().push(snapshot));
-        Self { engine: Arc::new(engine), system, seen }
+        let dir = test_dir();
+        let engine = Engine::new(platform, &dir, config, move |snapshot| sink.lock().unwrap().push(snapshot));
+        Self { engine: Arc::new(engine), system, seen, dir }
+    }
+
+    /// The app is opened again after closing in any way. Everything outside stays as it was.
+    fn reopen(&self) -> Self {
+        let engine = Engine::new(self.system.platform(), &self.dir, Config::simulated(), |_| {});
+        Self { engine: Arc::new(engine), system: self.system.clone(), seen: Arc::default(), dir: self.dir.clone() }
+    }
+
+    /// What the app says it was doing when it was closed.
+    fn interrupted(&self) -> Session {
+        match self.state() {
+            AppState::Interrupted { session: Some(session) } => session,
+            state => panic!("{state:?}"),
+        }
+    }
+
+    fn session_file(&self) -> PathBuf {
+        self.dir.join("session.json")
     }
 
     /// The trial app on Windows: the simulated Zoom stands in for the real one.
@@ -62,8 +84,9 @@ impl Lab {
             trial: true,
             ..system.platform()
         };
-        let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
-        Self { engine: Arc::new(engine), system, seen: Arc::default() }
+        let dir = test_dir();
+        let engine = Engine::new(platform, &dir, Config::simulated(), |_| {});
+        Self { engine: Arc::new(engine), system, seen: Arc::default(), dir }
     }
 
     /// Zoom is read, as in the trial app before it can spotlight, but spotlights are by hand.
@@ -74,8 +97,9 @@ impl Lab {
             trial: true,
             ..system.platform()
         };
-        let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
-        Self { engine: Arc::new(engine), system, seen: Arc::default() }
+        let dir = test_dir();
+        let engine = Engine::new(platform, &dir, Config::simulated(), |_| {});
+        Self { engine: Arc::new(engine), system, seen: Arc::default(), dir }
     }
 
     fn state(&self) -> AppState {
@@ -1557,4 +1581,166 @@ async fn our_spotlight_replaces_the_one_of_the_speaker() {
     );
     lab.run(Action::HideImage).await;
     assert!(lab.system.spotlighted().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_closing_halfway_the_app_remembers_what_was_going_on() {
+    for mode in [Mode::SpeakerOnTv, Mode::ImageShown, Mode::AssignmentLive] {
+        for action in [Action::Restore, Action::EndZoom] {
+            let lab = Lab::new();
+            lab.go_to(mode).await;
+            let (on_tv, spotlighted) = (lab.on_tv(), lab.system.spotlighted());
+
+            let lab = lab.reopen();
+            let session = lab.interrupted();
+            assert_eq!(session.during, mode);
+            let names: Vec<&str> = session.people.iter().map(|person| person.name.as_str()).collect();
+            let expected: &[&str] =
+                if mode == Mode::AssignmentLive { &["JOSÉ RAMÍREZ", "Hna. María Torres"] } else { &[] };
+            assert_eq!(names, expected);
+            assert_eq!(lab.engine.snapshot().allowed, [Action::Restore, Action::EndZoom, Action::ConfirmNormal]);
+
+            // Nothing changes until somebody presses a button.
+            for _ in 0..3 {
+                lab.engine.refresh().await;
+            }
+            assert_eq!((lab.on_tv(), lab.system.spotlighted()), (on_tv, spotlighted));
+
+            lab.run(action).await;
+            match action {
+                Action::Restore => lab.assert_normal(),
+                _ => lab.assert_zoom_ended(),
+            }
+            assert_eq!(lab.reopen().state(), AppState::Idle, "it is over");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_in_the_middle_of_a_sequence_is_remembered() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentPreparing).await;
+    let engine = lab.engine.clone();
+    let sequence = tokio::spawn(async move { engine.run(Action::StartAssignment).await });
+    while lab.system.spotlighted().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    sequence.abort();
+    assert_eq!(lab.system.spotlighted(), ["jose"]);
+
+    let lab = lab.reopen();
+    assert_eq!(lab.interrupted().during, Mode::AssignmentLive);
+    lab.run(Action::Restore).await;
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_step_is_also_remembered() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    let fail = || SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) };
+    lab.system.simulate(fail());
+    lab.run(Action::EndAssignment).await;
+    assert!(matches!(lab.state(), AppState::Error { target: Mode::Idle, .. }));
+
+    // It was being ended, so it is still going on, also after a second failure.
+    for _ in 0..2 {
+        let lab = lab.reopen();
+        assert_eq!((lab.interrupted().during, lab.interrupted().people.len()), (Mode::AssignmentLive, 2));
+        lab.system.simulate(fail());
+        lab.run(Action::Restore).await;
+        assert!(matches!(lab.state(), AppState::Error { target: Mode::Idle, .. }));
+    }
+    let lab = lab.reopen();
+    lab.run(Action::Restore).await;
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_nothing_going_on_there_is_nothing_to_remember() {
+    for mode in [Mode::Idle, Mode::AssignmentPreparing, Mode::ZoomEnded] {
+        let lab = Lab::new();
+        lab.go_to(mode).await;
+        assert!(!lab.session_file().exists(), "{mode:?}");
+        assert_eq!(lab.reopen().state(), AppState::Idle, "{mode:?}");
+    }
+    for (mode, action) in [(Mode::SpeakerOnTv, Action::EndSpeech), (Mode::AssignmentLive, Action::EndAssignment)] {
+        let lab = Lab::new();
+        lab.go_to(mode).await;
+        assert!(lab.session_file().exists(), "{mode:?}");
+        lab.run(action).await;
+        assert!(!lab.session_file().exists(), "{mode:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_volunteer_can_say_that_everything_is_normal() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    let lab = lab.reopen();
+    lab.run(Action::ConfirmNormal).await;
+    assert_eq!(lab.state(), AppState::Idle);
+    assert!(lab.system.take_changes().is_empty());
+    assert_eq!(lab.reopen().state(), AppState::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_the_projector_open_is_remembered() {
+    use super::CloseAnswer;
+
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    assert_eq!(lab.engine.answer_close(CloseAnswer::LeaveOpen).await, Ok(true));
+    assert_eq!(lab.reopen().interrupted().during, Mode::AssignmentLive);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_names_the_volunteer_looks_at_zoom() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    std::fs::write(lab.session_file(), "{").unwrap();
+    assert_eq!(lab.reopen().state(), AppState::Interrupted { session: None });
+
+    // Closing halfway again must not replace it with a file that says that nobody was spotlighted.
+    let again = lab.reopen();
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    again.run(Action::Restore).await;
+    assert!(matches!(again.state(), AppState::Error { .. }));
+    lab.system.simulate(SimulatorChange::Fault { fault: None });
+
+    let lab = lab.reopen();
+    assert_eq!(lab.state(), AppState::Interrupted { session: None });
+    assert_eq!(lab.engine.snapshot().zoom_task, None, "the assignment may still be going on");
+    lab.run(Action::Restore).await;
+    assert_eq!(lab.state(), AppState::Idle);
+    assert!(lab.engine.snapshot().zoom_task.unwrap().contains("destacado"));
+    assert_eq!(lab.reopen().state(), AppState::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_cannot_be_written_stops_nothing() {
+    let lab = Lab::new();
+    // A folder where the temporary file goes.
+    let blocked = lab.dir.join("session.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    lab.run(Action::PutSpeaker).await;
+    lab.run(Action::ShowImage).await;
+    assert_eq!(lab.state(), AppState::ImageShown);
+    assert!(lab.engine.snapshot().session_problem.unwrap().contains("No se pudo guardar"));
+    assert_eq!(errors(&lab), 1, "noted only once");
+
+    std::fs::remove_dir(&blocked).unwrap();
+    lab.run(Action::HideImage).await;
+    assert_eq!(lab.engine.snapshot().session_problem, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_waits_until_what_was_left_halfway_is_solved() {
+    let lab = Lab::new();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    let lab = lab.reopen();
+    lab.engine.check_for_update().await;
+    assert!(lab.engine.install_update().await.is_err());
+    lab.run(Action::Restore).await;
+    assert_eq!(offer(&lab).blocked, None);
 }

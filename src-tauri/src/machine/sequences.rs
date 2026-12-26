@@ -54,7 +54,7 @@ pub fn steps(action: Action, people: usize) -> Vec<Step> {
         Action::EndZoom => {
             vec![Step::UnspotlightAll, Step::WebcamScene, ShowOnTv(JwLibrary), Step::CloseProjector, Step::RaiseJwMedia]
         }
-        Action::PrepareAssignment | Action::CancelAssignment | Action::ConfirmManual => vec![],
+        Action::PrepareAssignment | Action::CancelAssignment | Action::ConfirmManual | Action::ConfirmNormal => vec![],
     }
 }
 

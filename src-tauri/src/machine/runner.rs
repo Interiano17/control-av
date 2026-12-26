@@ -17,6 +17,8 @@ use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile, WindowRole};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
 use crate::platform::{Display, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
+use crate::session::{Session, SessionFile};
+use crate::storage::Loaded;
 
 mod preparing;
 mod updates;
@@ -70,6 +72,8 @@ pub struct Snapshot {
     pub zoom_title_problem: Option<String>,
     /// The same for the window of JW Library for the TVs.
     pub jw_title_problem: Option<String>,
+    /// Why the file of what is going on could not be saved or deleted. It blocks nothing.
+    pub session_problem: Option<String>,
     pub update: Option<UpdateOffer>,
     /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
     pub zoom_task: Option<String>,
@@ -92,6 +96,10 @@ struct Inner {
     preparation: u64,
     /// People in the assignment that was started, until everything is back to normal.
     live: Vec<Candidate>,
+    /// What is going on, to remember it if the app closes. While something is being ended it is still that.
+    during: Mode,
+    /// The app closed and could not read who it had spotlighted.
+    names_lost: bool,
     saved_assignments: Vec<Vec<String>>,
     health: Health,
     log: VecDeque<LogEntry>,
@@ -100,6 +108,7 @@ struct Inner {
     warning: Option<String>,
     zoom_title_problem: Option<String>,
     jw_title_problem: Option<String>,
+    session_problem: Option<String>,
     update: Option<PendingUpdate>,
     zoom_by_hand: bool,
     zoom_task: Option<String>,
@@ -132,6 +141,7 @@ pub struct Engine {
     platform: Platform,
     config_file: ConfigFile,
     assignments: AssignmentsFile,
+    session_file: SessionFile,
     tested: window_test::Moved,
     /// Held while the second Zoom window gets its title.
     naming: tokio::sync::Mutex<()>,
@@ -176,6 +186,15 @@ impl Inner {
         });
         self.log.truncate(LOG_LIMIT);
     }
+
+    /// A problem with the file of what is going on never stops a button. It is noted once while it lasts.
+    fn note_session(&mut self, result: Result<(), String>) {
+        let problem = result.err();
+        if let Some(problem) = problem.as_ref().filter(|problem| self.session_problem.as_ref() != Some(problem)) {
+            self.add_log(LogLevel::Error, problem);
+        }
+        self.session_problem = problem;
+    }
 }
 
 impl Engine {
@@ -189,25 +208,37 @@ impl Engine {
         let assignments = AssignmentsFile::new(dir);
         let (config, warning) = config_file.load();
         let saved_assignments = assignments.list(&this_week());
+        let session_file = SessionFile::new(dir);
+        let (state, during, live) = match session_file.load() {
+            Loaded::Missing => (AppState::Idle, Mode::Idle, vec![]),
+            Loaded::Ok(session) => {
+                let (during, people) = (session.during, session.people.clone());
+                (AppState::Interrupted { session: Some(session) }, during, people)
+            }
+            Loaded::Damaged => (AppState::Interrupted { session: None }, Mode::Idle, vec![]),
+        };
         // Zoom may be read and still be done by hand, as in the trial app before it can spotlight.
         let zoom_by_hand = platform.zoom_use() != ZoomUse::Controls;
-        Self {
+        let engine = Self {
             platform,
             config_file,
             assignments,
+            session_file,
             tested: Arc::default(),
             naming: tokio::sync::Mutex::default(),
             roster: tokio::sync::Mutex::default(),
             interrupt: tokio::sync::Notify::new(),
             inner: Mutex::new(Inner {
-                state: AppState::Idle,
+                names_lost: state == AppState::Interrupted { session: None },
+                state,
                 running: None,
                 names: vec![],
                 chosen: vec![],
                 slots: vec![],
                 people: ParticipantList::default(),
                 preparation: 0,
-                live: vec![],
+                live,
+                during,
                 saved_assignments,
                 health: Health::default(),
                 log: VecDeque::new(),
@@ -216,6 +247,7 @@ impl Engine {
                 warning,
                 zoom_title_problem: None,
                 jw_title_problem: None,
+                session_problem: None,
                 update: None,
                 zoom_by_hand,
                 zoom_task: None,
@@ -224,7 +256,14 @@ impl Engine {
             }),
             emitting: Mutex::new(()),
             notify: Box::new(notify),
+        };
+        {
+            let mut inner = engine.inner();
+            if matches!(inner.state, AppState::Interrupted { .. }) {
+                inner.add_log(LogLevel::Error, "La app se cerró sin terminar lo que estaba en curso");
+            }
         }
+        engine
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -248,6 +287,7 @@ impl Engine {
             warning: inner.warning.clone(),
             zoom_title_problem: inner.zoom_title_problem.clone(),
             jw_title_problem: inner.jw_title_problem.clone(),
+            session_problem: inner.session_problem.clone(),
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
             close_question: inner.close_question,
@@ -296,6 +336,9 @@ impl Engine {
             if action == Action::StartAssignment {
                 inner.live = inner.assignees().unwrap_or_default();
             }
+            if !target.is_normal() {
+                inner.during = target;
+            }
             let context = Context {
                 platform: self.platform.clone(),
                 config: inner.config.clone(),
@@ -310,6 +353,12 @@ impl Engine {
                 inner.zoom_task = None;
             }
             inner.add_log(LogLevel::Info, action.label());
+            // Before the first step, so it is known even if the app closes halfway. A file that could not
+            // be read stays: a new one would say that nobody was spotlighted.
+            if !plan.is_empty() && !inner.names_lost {
+                let session = Session::now(inner.during, inner.live.clone());
+                inner.note_session(self.session_file.save(&session));
+            }
             if let Some(label) = labels.first() {
                 inner.running = Some(RunningStep { label: label.clone(), number: 1, total: plan.len() as u32 });
             }
@@ -342,7 +391,13 @@ impl Engine {
             if let Some(task) = by_hand.iter().find_map(|step| step.zoom_task()) {
                 inner.zoom_task = Some(task.into());
             }
-            if matches!(target, Mode::Idle | Mode::ZoomEnded) {
+            if target.is_normal() {
+                // The step only looked at our camera, so somebody else may still be spotlighted.
+                if std::mem::take(&mut inner.names_lost) && action != Action::ConfirmNormal {
+                    inner.zoom_task = Step::UnspotlightAll.zoom_task().map(Into::into);
+                }
+                inner.during = Mode::Idle;
+                inner.note_session(self.session_file.clear());
                 inner.names.clear();
                 inner.chosen.clear();
                 inner.slots.clear();

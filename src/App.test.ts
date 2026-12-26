@@ -24,6 +24,7 @@ const base: Snapshot = {
   update: null,
   zoomTitleProblem: null,
   jwTitleProblem: null,
+  sessionProblem: null,
   zoomTask: null,
   closeQuestion: false,
   sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
@@ -92,6 +93,41 @@ test("an error says what failed and what is left to do by hand", async () => {
   expect(alert).toHaveTextContent("Mostrando imagen");
   await fireEvent.click(button("Ya lo terminé a mano"));
   expect(calls.calls[0]).toEqual({ command: "runAction", args: { action: "confirmManual" } });
+});
+
+test("after closing halfway it says with whom and does not claim that all is normal", async () => {
+  const calls = await open({
+    state: {
+      kind: "interrupted",
+      session: {
+        during: "assignmentLive",
+        people: [
+          { id: "a", name: "Ana López" },
+          { id: "j", name: "José Ramírez" },
+        ],
+        since: "2026-12-25T19:42:00-06:00",
+      },
+    },
+    allowed: ["restore", "endZoom", "confirmNormal"],
+  });
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("La app se cerró sin terminar");
+  expect(screen.queryByText(/En las teles:/)).not.toBeInTheDocument();
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("La app se cerró durante una asignación con Ana López y José Ramírez");
+  expect(alert).toHaveTextContent(/diciembre/);
+  await fireEvent.click(within(alert).getByRole("button", { name: "Restaurar" }));
+  await fireEvent.click(within(alert).getByRole("button", { name: "Ya está todo normal" }));
+  expect(calls.calls.map((call) => call.args)).toEqual([{ action: "restore" }, { action: "confirmNormal" }]);
+});
+
+test("without the names it asks to look at Zoom", async () => {
+  await open({ state: { kind: "interrupted", session: null }, allowed: ["restore", "endZoom", "confirmNormal"] });
+  expect(screen.getByRole("alert")).toHaveTextContent("La app no pudo leer a quién destacó");
+});
+
+test("says that what is going on could not be remembered", async () => {
+  await open({ sessionProblem: "No se pudo guardar lo que está en curso: disco lleno" });
+  expect(screen.getByRole("alert")).toHaveTextContent("disco lleno");
 });
 
 test("a rejected request is explained", async () => {

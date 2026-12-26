@@ -4,6 +4,7 @@
   import AssignmentSection from "./components/AssignmentSection.svelte";
   import CloseQuestion from "./components/CloseQuestion.svelte";
   import ErrorPanel from "./components/ErrorPanel.svelte";
+  import InterruptedPanel from "./components/InterruptedPanel.svelte";
   import SettingsDialog from "./components/SettingsDialog.svelte";
   import SimulatorPanel from "./components/SimulatorPanel.svelte";
   import SpeakerSection from "./components/SpeakerSection.svelte";
@@ -63,12 +64,20 @@
       </div>
     {/if}
 
+    {#if snapshot?.sessionProblem}
+      <div class="notice bad" role="alert">
+        Los botones funcionan igual. {snapshot.sessionProblem}
+      </div>
+    {/if}
+
     {#if snapshot}
       {#if snapshot.update}
         <UpdateNotice {app} update={snapshot.update} />
       {/if}
       {#if snapshot.state.kind === "error"}
         <ErrorPanel {app} error={snapshot.state} />
+      {:else if snapshot.state.kind === "interrupted"}
+        <InterruptedPanel {app} session={snapshot.state.session ?? null} />
       {/if}
       {#if snapshot.zoomTask}
         <ZoomTask {app} task={snapshot.zoomTask} />
