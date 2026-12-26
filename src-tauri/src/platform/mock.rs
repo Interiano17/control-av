@@ -455,6 +455,28 @@ impl MockSystem {
         std::mem::take(&mut self.world().changes)
     }
 
+    /// As the app leaves the windows for the TVs a moment after they open.
+    #[cfg(test)]
+    pub fn name_windows(&self, config: &crate::config::WindowsConfig) {
+        let mut world = self.world();
+        for window in &mut world.desk.windows {
+            let title = match window.id {
+                SECOND_WINDOW => config.zoom_second_title.trim(),
+                JW_WINDOW => config.jw_media_title.trim(),
+                _ => continue,
+            };
+            if !title.is_empty() {
+                window.title = title.into();
+                window.inner.iter_mut().for_each(|inner| inner.title = title.into());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn minimize(&self, title: &str, on: bool) {
+        self.world().desk.windows.iter_mut().find(|window| window.title == title).unwrap().minimized = on;
+    }
+
     /// Another window, like a second projector somewhere.
     #[cfg(test)]
     pub fn open_window(&self, window: OpenWindow) {

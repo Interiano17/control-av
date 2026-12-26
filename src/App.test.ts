@@ -24,6 +24,7 @@ const base: Snapshot = {
   update: null,
   zoomTitleProblem: null,
   jwTitleProblem: null,
+  tvProblem: null,
   sessionProblem: null,
   zoomTask: null,
   closeQuestion: false,
@@ -452,6 +453,14 @@ test("a JW Library window without its title is shown in red until it is solved",
 test("a Zoom window without its title is shown in red until it is solved", async () => {
   await open({ zoomTitleProblem: "La ventana no responde." });
   expect(screen.getByRole("alert")).toHaveTextContent("segunda ventana de Zoom. La ventana no responde.");
+  expect(button("Poner discursante en las teles")).toBeEnabled();
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+test("says that the TVs may be empty until it is solved", async () => {
+  await open({ tvProblem: "La ventana multimedia de JW Library no está." });
+  expect(screen.getByRole("alert")).toHaveTextContent("Las teles pueden verse vacías. La ventana multimedia");
   expect(button("Poner discursante en las teles")).toBeEnabled();
   await events.snapshotChanged.emit(base);
   await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());

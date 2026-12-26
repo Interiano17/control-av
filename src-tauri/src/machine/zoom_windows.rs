@@ -36,6 +36,18 @@ async fn find(platform: &Platform, pattern: &WindowPattern) -> Result<Option<Win
     }
 }
 
+/// The main window, or an error that says why it is not known which one it is.
+pub async fn main_window(platform: &Platform, config: &Config) -> Result<WindowRef> {
+    let pattern = config.windows.pattern(WindowRole::ZoomMain);
+    if pattern.is_empty() {
+        return other("Falta indicar en Configuración la ventana principal de Zoom.");
+    }
+    match find(platform, &pattern).await? {
+        Some(main) => Ok(main),
+        None => other("La ventana principal de Zoom no está abierta, o la app no reconoce su barra de herramientas."),
+    }
+}
+
 /// The second window, only when the main one is also there and there is no doubt about which is which.
 pub async fn second_window(platform: &Platform, config: &Config) -> Result<Option<WindowRef>> {
     let windows = &config.windows;

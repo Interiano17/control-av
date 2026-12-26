@@ -226,6 +226,12 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **OBS cerrado a media sesión:** cierra OBS y pulsa **Poner discursante en las teles**. La app se detiene, dice qué paso falló y muestra lo que falta. El indicador de OBS sale en rojo. Vuelve a abrir OBS: se reconecta solo.
 - [ ] **Terminar a mano:** provoca un fallo, haz a mano lo que la app dice que falta y pulsa **Listo, ya lo hice**. La app sigue en el estado al que iba.
 - [ ] **Restaurar:** desde un fallo, o en medio de un caso, deja JW Library en las teles, quita los destacados y pone OBS en la escena de la cámara.
+- [ ] **Falta la ventana que se va a mostrar:** la app no cambia nada en las teles, en OBS ni en Zoom, y dice en rojo qué hacer. Al abrir la ventana, espera unos segundos y pulsa otra vez: funciona.
+  - **Poner discursante en las teles**, con la segunda ventana de Zoom cerrada (por ejemplo, apagando "Usar monitores duales"), y luego minimizada.
+  - **Mostrar imagen**, con la ventana multimedia de JW Library cerrada, y luego minimizada.
+  - **Iniciar asignación**, con la ventana que usa la asignación minimizada.
+  - Anota si se nota una espera entre pulsar el botón y el cambio.
+- [ ] **Volver a JW Library sin su ventana:** con el discursante en las teles, cierra la ventana multimedia de JW Library y pulsa **Terminar discurso**. Termina bien y avisa en rojo "Las teles pueden verse vacías". Anota qué se ve en las teles: ¿nada, o la última imagen congelada? Abre la ventana: el aviso se quita solo en unos segundos.
 - [ ] **Persona que se fue:** prepara una asignación y saca al teléfono de la reunión antes de iniciarla. La app no destaca a nadie más y lo dice.
 - [ ] **Texto equivocado de Zoom (seguridad):** en **Configuración → Textos de Zoom**, cambia "Quitar destacado" por **"Quitar"** y guarda. Destaca al teléfono y luego pulsa **Quitar destacado** en Probar Zoom. La app **se detiene** y dice que «Quitar» es parte de «Quitar destacado». **El teléfono no sale de la reunión.** Después vuelve a escribir "Quitar destacado".
 

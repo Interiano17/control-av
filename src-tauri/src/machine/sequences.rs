@@ -58,6 +58,24 @@ pub fn steps(action: Action, people: usize) -> Vec<Step> {
     }
 }
 
+/// What a button puts on the TVs and cannot do without. The ones that go back to JW Library are the way
+/// out, so they only warn.
+pub fn needed_on_tv(action: Action) -> Option<TvSource> {
+    match action {
+        Action::PutSpeaker | Action::HideImage => Some(TvSource::Speaker),
+        Action::ShowImage => Some(TvSource::JwLibrary),
+        Action::StartAssignment => Some(TvSource::Assignment),
+        Action::EndSpeech
+        | Action::EndAssignment
+        | Action::Restore
+        | Action::EndZoom
+        | Action::PrepareAssignment
+        | Action::CancelAssignment
+        | Action::ConfirmManual
+        | Action::ConfirmNormal => None,
+    }
+}
+
 /// Whose spotlights are removed.
 #[derive(Clone, Copy, PartialEq)]
 enum Whose {

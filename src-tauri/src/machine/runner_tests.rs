@@ -39,6 +39,18 @@ impl Lab {
     }
 
     fn with_platform(config: Config, edit: impl FnOnce(Platform) -> Platform) -> Self {
+        let windows = config.windows.clone();
+        let lab = Self::unnamed(config, edit);
+        lab.system.name_windows(&windows);
+        lab
+    }
+
+    /// The windows just opened: the app has not given them their title for OBS yet.
+    fn just_opened(config: Config) -> Self {
+        Self::unnamed(config, |platform| platform)
+    }
+
+    fn unnamed(config: Config, edit: impl FnOnce(Platform) -> Platform) -> Self {
         let system = MockSystem::new(Duration::from_millis(50));
         let seen: Arc<Mutex<Vec<Snapshot>>> = Arc::default();
         let sink = seen.clone();
@@ -84,6 +96,7 @@ impl Lab {
             trial: true,
             ..system.platform()
         };
+        system.name_windows(&Config::simulated().windows);
         let dir = test_dir();
         let engine = Engine::new(platform, &dir, Config::simulated(), |_| {});
         Self { engine: Arc::new(engine), system, seen: Arc::default(), dir }
@@ -97,6 +110,7 @@ impl Lab {
             trial: true,
             ..system.platform()
         };
+        system.name_windows(&Config::simulated().windows);
         let dir = test_dir();
         let engine = Engine::new(platform, &dir, Config::simulated(), |_| {});
         Self { engine: Arc::new(engine), system, seen: Arc::default(), dir }
@@ -435,7 +449,9 @@ async fn work_already_done_by_hand_is_not_an_error() {
 #[tokio::test(start_paused = true)]
 async fn missing_settings_are_explained() {
     let lab = Lab::with_config(Config::default());
-    lab.run(Action::PutSpeaker).await;
+    let problem = lab.engine.run(Action::PutSpeaker).await.unwrap_err();
+    assert!(problem.contains("Configuración"), "{problem}");
+    lab.run(Action::EndZoom).await;
     assert!(matches!(lab.state(), AppState::Error { message, .. } if message.contains("Configuración")));
 }
 
@@ -795,7 +811,7 @@ async fn windows_can_be_tested_one_by_one_in_the_trial_app() {
     lab.engine.test_window(ZoomMain, PutBack).await.unwrap();
     assert_eq!(lab.system.main_zoom_placement(), before);
     lab.engine.test_window(JwMedia, Raise).await.unwrap();
-    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::Idle, JW));
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::Idle, SIMULATED_JW_MEDIA_TITLE));
 
     for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
         lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
@@ -824,7 +840,7 @@ fn errors(lab: &Lab) -> usize {
 
 #[tokio::test(start_paused = true)]
 async fn the_second_zoom_window_keeps_its_title() {
-    let lab = Lab::new();
+    let lab = Lab::just_opened(Config::simulated());
     lab.system.simulate(SimulatorChange::JwOpen { on: false });
     lab.engine.refresh().await;
     let entry = lab.engine.snapshot().log[0].clone();
@@ -846,7 +862,7 @@ async fn the_second_zoom_window_keeps_its_title() {
 #[tokio::test(start_paused = true)]
 async fn a_title_that_cannot_be_set_is_shown_until_it_is_solved() {
     for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
-        let lab = Lab::new();
+        let lab = Lab::just_opened(Config::simulated());
         for _ in 0..2 {
             lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
             lab.engine.refresh().await;
@@ -875,7 +891,7 @@ async fn with_any_doubt_no_zoom_window_is_renamed() {
     for (case, edit, expected) in cases {
         let mut config = Config::simulated();
         edit(&mut config);
-        let lab = Lab::with_config(config);
+        let lab = Lab::just_opened(config);
         lab.system.simulate(SimulatorChange::JwOpen { on: false });
         lab.engine.refresh().await;
         assert_eq!(renames(&lab), 0, "{case}");
@@ -890,14 +906,14 @@ async fn with_any_doubt_no_zoom_window_is_renamed() {
 
 #[tokio::test(start_paused = true)]
 async fn the_title_waits_until_a_sequence_ends() {
-    let lab = Lab::new();
+    let lab = Lab::just_opened(Config::simulated());
     let refresh = async {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(lab.engine.snapshot().running.is_some());
         lab.engine.refresh().await;
         lab.engine.check_system().await;
     };
-    tokio::join!(lab.run(Action::PutSpeaker), refresh);
+    tokio::join!(lab.run(Action::Restore), refresh);
     assert_eq!(renames(&lab), 0);
     lab.engine.refresh().await;
     assert_eq!(renames(&lab), 2, "the one of Zoom and the one of JW Library");
@@ -905,7 +921,7 @@ async fn the_title_waits_until_a_sequence_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn the_system_check_looks_at_both_zoom_windows() {
-    let lab = Lab::new();
+    let lab = Lab::just_opened(Config::simulated());
     let check = async |label: &str| {
         let items = lab.engine.check_system().await;
         items.into_iter().find(|item| item.label == label).map(|item| (item.status, item.detail)).unwrap()
@@ -930,7 +946,7 @@ fn jw_problem(lab: &Lab) -> Option<String> {
 
 /// Only JW Library is named in these tests.
 fn jw_lab() -> Lab {
-    let lab = Lab::new();
+    let lab = Lab::just_opened(Config::simulated());
     lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
     lab
 }
@@ -1005,7 +1021,7 @@ async fn without_the_settings_or_the_tvs_there_is_no_jw_title_to_warn_about() {
     for (case, edit) in cases {
         let mut config = Config::simulated();
         edit(&mut config);
-        let lab = Lab::with_config(config);
+        let lab = Lab::just_opened(config);
         lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
         let items = lab.engine.check_system().await;
         assert_eq!((renames(&lab), jw_problem(&lab)), (0, None), "{case}");
@@ -1055,6 +1071,187 @@ async fn the_system_check_reads_what_each_jw_capture_looks_for() {
     let items = lab.engine.check_system().await;
     let (status, detail) = lab.check(&items, label);
     assert!(status == CheckStatus::Ok && detail.contains("«Partes»") && detail.contains("revísala"), "{detail}");
+}
+
+type Edit = fn(&MockSystem);
+/// What can be wrong with the second window of Zoom, and with the one of JW Library for the TVs.
+const SECOND_PROBLEMS: [(Edit, &str); 3] = [
+    (|system| system.simulate(SimulatorChange::SecondWindowOpen { on: false }), "monitores duales"),
+    (|system| system.minimize(SPEAKER_RENAMED, true), "minimizada"),
+    (reopen_second, SPEAKER_RENAMED),
+];
+const JW_PROBLEMS: [(Edit, &str); 3] = [
+    (|system| system.simulate(SimulatorChange::JwOpen { on: false }), "Ábrela"),
+    (|system| system.minimize(SIMULATED_JW_MEDIA_TITLE, true), "sin minimizar"),
+    (reopen_jw, SIMULATED_JW_MEDIA_TITLE),
+];
+
+/// Opened again, with its first title.
+fn reopen_second(system: &MockSystem) {
+    system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    system.simulate(SimulatorChange::SecondWindowOpen { on: true });
+}
+
+fn reopen_jw(system: &MockSystem) {
+    system.simulate(SimulatorChange::JwOpen { on: false });
+    system.simulate(SimulatorChange::JwOpen { on: true });
+}
+
+fn tv_problem(lab: &Lab) -> Option<String> {
+    lab.engine.snapshot().tv_problem
+}
+
+/// The button changes nothing and says why. Once its window is fine, it works.
+async fn assert_does_not_start(config: Config, mode: Mode, action: Action, (edit, expected): (Edit, &str)) {
+    let case = format!("{action:?} {expected}");
+    let lab = Lab::with_config(config.clone());
+    lab.go_to(mode).await;
+    edit(&lab.system);
+    let before = lab.engine.snapshot();
+    let (scene, spotlighted) = (lab.scene(), lab.system.spotlighted());
+    let saved = std::fs::read(lab.session_file()).ok();
+
+    let problem = lab.engine.run(action).await.unwrap_err();
+    assert!(problem.contains(expected) && problem.contains(action.label()), "{case}: {problem}");
+    assert!(lab.system.take_changes().is_empty(), "{case}");
+    assert_eq!((lab.scene(), lab.system.spotlighted()), (scene, spotlighted), "{case}");
+    assert_eq!(std::fs::read(lab.session_file()).ok(), saved, "{case}");
+    let after = lab.engine.snapshot();
+    assert_eq!((after.state, after.running, after.allowed), (before.state, None, before.allowed), "{case}");
+    assert_eq!(after.slots.len(), before.slots.len(), "{case}");
+    assert_eq!((after.log[0].level, after.log.len()), (LogLevel::Error, before.log.len() + 1), "{case}");
+
+    reopen_second(&lab.system);
+    reopen_jw(&lab.system);
+    lab.system.minimize(ZOOM, false);
+    lab.system.name_windows(&config.windows);
+    lab.run(action).await;
+    assert!(!matches!(lab.state(), AppState::Error { .. }), "{case}: {:?}", lab.state());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_does_not_start_without_the_window_it_puts_on_the_tvs() {
+    for problem in SECOND_PROBLEMS {
+        assert_does_not_start(Config::simulated(), Mode::Idle, Action::PutSpeaker, problem).await;
+        assert_does_not_start(Config::simulated(), Mode::ImageShown, Action::HideImage, problem).await;
+    }
+    for problem in JW_PROBLEMS {
+        assert_does_not_start(Config::simulated(), Mode::SpeakerOnTv, Action::ShowImage, problem).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assignment_needs_the_window_that_obs_shows() {
+    use crate::config::ZoomWindow;
+
+    let (mode, action) = (Mode::AssignmentPreparing, Action::StartAssignment);
+    // The main one.
+    assert_does_not_start(Config::simulated(), mode, action, (|system| system.minimize(ZOOM, true), "minimizada"))
+        .await;
+    let lab = Lab::new();
+    lab.go_to(mode).await;
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    lab.run(action).await;
+    assert_eq!(lab.on_tv(), SHOWS_ASSIGNMENT, "it does not need the second one");
+
+    // The second one, because it was chosen or because both use the same source.
+    let mut chosen = Config::simulated();
+    chosen.zoom.assignment_window = ZoomWindow::Second;
+    let mut same_source = Config::simulated();
+    same_source.obs.sources.assignment = same_source.obs.sources.speaker.clone();
+    for problem in SECOND_PROBLEMS {
+        assert_does_not_start(chosen.clone(), mode, action, problem).await;
+        assert_does_not_start(same_source.clone(), mode, action, problem).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_waiting_for_its_window_is_already_reserved() {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    let (first, second) = tokio::join!(lab.engine.run(Action::PutSpeaker), lab.engine.run(Action::PutSpeaker));
+    assert!(first.unwrap_err().contains("monitores duales"));
+    assert!(second.unwrap_err().contains("en este momento"));
+    assert_eq!(errors(&lab), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_closes_halfway_stops_before_changing_the_tvs() {
+    let lab = Lab::new();
+    lab.go_to(Mode::ImageShown).await;
+    let close = async {
+        while lab.engine.snapshot().running.is_none_or(|step| step.number < 2) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    };
+    tokio::join!(lab.run(Action::HideImage), close);
+    let AppState::Error { message, remaining, target, .. } = lab.state() else { panic!("{:?}", lab.state()) };
+    assert!(message.contains("monitores duales"), "{message}");
+    assert_eq!((remaining.len(), target), (1, Mode::SpeakerOnTv));
+    assert_eq!(lab.on_tv(), SHOWS_JW);
+}
+
+#[tokio::test(start_paused = true)]
+async fn going_back_to_jw_library_only_warns() {
+    let ways = [
+        (Mode::SpeakerOnTv, Action::EndSpeech),
+        (Mode::AssignmentLive, Action::EndAssignment),
+        (Mode::ImageShown, Action::Restore),
+    ];
+    for (mode, action) in ways {
+        for (edit, expected) in JW_PROBLEMS {
+            let lab = Lab::new();
+            lab.go_to(mode).await;
+            edit(&lab.system);
+            lab.run(action).await;
+            assert_eq!(lab.state(), AppState::Idle, "{action:?} {expected}");
+            // Opened again, the simulated window is above the projector.
+            assert!([SHOWS_JW, JW].contains(&lab.on_tv().as_str()), "{}", lab.on_tv());
+            assert!(lab.system.spotlighted().is_empty());
+            assert!(tv_problem(&lab).unwrap().contains(expected), "{action:?} {expected}");
+            assert_eq!(errors(&lab), 1);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_warning_goes_away_when_the_window_is_back_or_another_button_starts() {
+    let closed = async || {
+        let lab = Lab::new();
+        lab.go_to(Mode::SpeakerOnTv).await;
+        lab.system.simulate(SimulatorChange::JwOpen { on: false });
+        lab.run(Action::EndSpeech).await;
+        lab.engine.refresh().await;
+        assert!(tv_problem(&lab).is_some(), "it stays while the window is closed");
+        lab
+    };
+    let lab = closed().await;
+    lab.system.simulate(SimulatorChange::JwOpen { on: true });
+    // The app names the window first.
+    lab.engine.refresh().await;
+    assert_eq!(tv_problem(&lab), None);
+    assert_eq!(lab.seen.lock().unwrap().last().unwrap().tv_problem, None, "the interface knows");
+
+    let lab = closed().await;
+    lab.run(Action::PutSpeaker).await;
+    assert_eq!(tv_problem(&lab), None);
+
+    // A button that does not start leaves it.
+    let lab = closed().await;
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    assert!(lab.engine.run(Action::PutSpeaker).await.is_err());
+    assert!(tv_problem(&lab).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_zoom_without_the_window_of_jw_library_still_fails() {
+    let lab = Lab::new();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    lab.system.simulate(SimulatorChange::JwOpen { on: false });
+    lab.run(Action::EndZoom).await;
+    assert!(matches!(lab.state(), AppState::Error { target: Mode::ZoomEnded, .. }));
+    assert_eq!(tv_problem(&lab), None, "the failed step already says it");
 }
 
 /// Keys that were asked for, and one that another program already uses.

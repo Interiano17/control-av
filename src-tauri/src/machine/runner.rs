@@ -9,12 +9,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::sequences::{steps, within, Context, Step};
+use super::sequences::{needed_on_tv, steps, within, Context, Step};
 use super::state::{Action, AppState, Mode};
-use super::{jw_windows, zoom_windows};
+use super::{jw_windows, tv_windows, zoom_windows};
 use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
-use crate::config::{Config, ConfigFile, WindowRole};
+use crate::config::{Config, ConfigFile, TvSource, WindowRole};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
 use crate::platform::{Display, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
 use crate::session::{Session, SessionFile};
@@ -72,6 +72,8 @@ pub struct Snapshot {
     pub zoom_title_problem: Option<String>,
     /// The same for the window of JW Library for the TVs.
     pub jw_title_problem: Option<String>,
+    /// Why the TVs may be empty although JW Library was put on them. Gone as soon as it is solved.
+    pub tv_problem: Option<String>,
     /// Why the file of what is going on could not be saved or deleted. It blocks nothing.
     pub session_problem: Option<String>,
     pub update: Option<UpdateOffer>,
@@ -108,6 +110,7 @@ struct Inner {
     warning: Option<String>,
     zoom_title_problem: Option<String>,
     jw_title_problem: Option<String>,
+    tv_problem: Option<String>,
     session_problem: Option<String>,
     update: Option<PendingUpdate>,
     zoom_by_hand: bool,
@@ -247,6 +250,7 @@ impl Engine {
                 warning,
                 zoom_title_problem: None,
                 jw_title_problem: None,
+                tv_problem: None,
                 session_problem: None,
                 update: None,
                 zoom_by_hand,
@@ -287,6 +291,7 @@ impl Engine {
             warning: inner.warning.clone(),
             zoom_title_problem: inner.zoom_title_problem.clone(),
             jw_title_problem: inner.jw_title_problem.clone(),
+            tv_problem: inner.tv_problem.clone(),
             session_problem: inner.session_problem.clone(),
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
@@ -302,7 +307,8 @@ impl Engine {
         (self.notify)(self.snapshot());
     }
 
-    /// Runs a button. `Err` means it could not be pressed; a failed step ends in `AppState::Error`.
+    /// Runs a button. `Err` means it did not start, because it does not apply or its window is missing. A
+    /// failed step ends in `AppState::Error`.
     pub async fn run(&self, action: Action) -> Result<(), String> {
         if action == Action::PrepareAssignment {
             return Err("Escribe primero los nombres.".into());
@@ -325,6 +331,7 @@ impl Engine {
     }
 
     async fn run_with(&self, action: Action, start: impl FnOnce(&mut Inner)) -> Result<(), String> {
+        let needed = needed_on_tv(action);
         // Checking and reserving happen under the same lock, so a double click runs only once.
         let (target, context, plan, labels, by_hand) = {
             let mut inner = self.inner();
@@ -332,26 +339,40 @@ impl Engine {
                 Some(target) if inner.can(action) => target,
                 _ => return Err(format!("\"{}\" no se puede usar en este momento.", action.label())),
             };
-            start(&mut inner);
-            if action == Action::StartAssignment {
-                inner.live = inner.assignees().unwrap_or_default();
-            }
-            if !target.is_normal() {
-                inner.during = target;
-            }
-            let context = Context {
-                platform: self.platform.clone(),
-                config: inner.config.clone(),
-                assignees: inner.live.clone(),
+            let assignees = match action {
+                Action::StartAssignment => inner.assignees().unwrap_or_default(),
+                _ => inner.live.clone(),
             };
+            let context = Context { platform: self.platform.clone(), config: inner.config.clone(), assignees };
             // What the volunteer does in Zoom goes last, once the TVs and OBS are in place.
-            let (by_hand, plan): (Vec<Step>, Vec<Step>) = steps(action, inner.live.len())
+            let (by_hand, plan): (Vec<Step>, Vec<Step>) = steps(action, context.assignees.len())
                 .into_iter()
                 .partition(|step| inner.zoom_by_hand && step.zoom_task().is_some());
             let labels: Vec<String> = plan.iter().map(|step| step.label(&context)).collect();
+            let first = labels.first().cloned().unwrap_or_default();
+            inner.running = Some(RunningStep { label: first, number: 1, total: plan.len() as u32 });
+            (target, context, plan, labels, by_hand)
+        };
+        self.interrupt.notify_waiters();
+
+        // Before anything changes, so the volunteer opens the window and presses again.
+        if let Some(source) = needed {
+            if let Err(problem) = check_window(&context, source).await {
+                return Err(self.reject(action, &problem));
+            }
+        }
+
+        {
+            let mut inner = self.inner();
+            start(&mut inner);
+            inner.live = context.assignees.clone();
+            if !target.is_normal() {
+                inner.during = target;
+            }
             if !by_hand.is_empty() {
                 inner.zoom_task = None;
             }
+            inner.tv_problem = None;
             inner.add_log(LogLevel::Info, action.label());
             // Before the first step, so it is known even if the app closes halfway. A file that could not
             // be read stays: a new one would say that nobody was spotlighted.
@@ -359,12 +380,7 @@ impl Engine {
                 let session = Session::now(inner.during, inner.live.clone());
                 inner.note_session(self.session_file.save(&session));
             }
-            if let Some(label) = labels.first() {
-                inner.running = Some(RunningStep { label: label.clone(), number: 1, total: plan.len() as u32 });
-            }
-            (target, context, plan, labels, by_hand)
-        };
-        self.interrupt.notify_waiters();
+        }
 
         for (index, step) in plan.into_iter().enumerate() {
             self.inner().running = Some(RunningStep {
@@ -373,14 +389,27 @@ impl Engine {
                 total: labels.len() as u32,
             });
             self.emit();
-            match run_guarded(step, &context).await {
-                Ok(()) => self.inner().add_log(LogLevel::Ok, &labels[index]),
-                Err(message) => {
-                    let mut remaining = labels[index..].to_vec();
-                    remaining.extend(by_hand.iter().map(|step| step.label(&context)));
-                    self.fail(target, remaining, message);
-                    return Ok(());
-                }
+            let window = match step {
+                // It may have closed since the button was pressed. The last step of "Terminar con Zoom"
+                // already needs the one of JW Library.
+                Step::ShowOnTv(source) if action != Action::EndZoom => check_window(&context, source).await,
+                _ => Ok(()),
+            };
+            let result = match &window {
+                Err(problem) if needed.is_some() => Err(problem.clone()),
+                _ => run_guarded(step, &context).await,
+            };
+            if let Err(message) = result {
+                let mut remaining = labels[index..].to_vec();
+                remaining.extend(by_hand.iter().map(|step| step.label(&context)));
+                self.fail(target, remaining, message);
+                return Ok(());
+            }
+            let mut inner = self.inner();
+            inner.add_log(LogLevel::Ok, &labels[index]);
+            if let Err(problem) = window {
+                inner.add_log(LogLevel::Error, format!("Las teles pueden verse vacías. {problem}"));
+                inner.tv_problem = Some(problem);
             }
         }
 
@@ -406,6 +435,18 @@ impl Engine {
         }
         self.emit();
         Ok(())
+    }
+
+    /// The button does not start, and everything stays as it was. Returns what to tell the volunteer.
+    fn reject(&self, action: Action, problem: &str) -> String {
+        let label = action.label();
+        {
+            let mut inner = self.inner();
+            inner.running = None;
+            inner.add_log(LogLevel::Error, format!("No empezó: {label}. {problem}"));
+        }
+        self.emit();
+        format!("No se cambió nada. {problem} Después, vuelve a pulsar «{label}».")
     }
 
     fn fail(&self, target: Mode, remaining: Vec<String>, message: String) {
@@ -469,7 +510,29 @@ impl Engine {
         }
         self.refresh_slots().await;
         self.name_windows().await;
+        self.refresh_tv_problem().await;
         self.refresh_update().await;
+    }
+
+    /// Takes the warning away once the window of JW Library is back.
+    async fn refresh_tv_problem(&self) {
+        let (known, context) = {
+            let inner = self.inner();
+            if inner.running.is_some() || inner.tv_problem.is_none() {
+                return;
+            }
+            (inner.tv_problem.clone(), self.context(inner.config.clone()))
+        };
+        let problem = check_window(&context, TvSource::JwLibrary).await.err();
+        {
+            let mut inner = self.inner();
+            // A button may have been pressed while reading.
+            if inner.running.is_some() || inner.tv_problem != known || problem == known {
+                return;
+            }
+            inner.tv_problem = problem;
+        }
+        self.emit();
     }
 
     /// Titles that OBS needs, one window after the other. Never during a sequence.
@@ -692,6 +755,14 @@ impl Engine {
 async fn run_guarded(step: Step, context: &Context) -> Result<(), String> {
     let context = context.clone();
     guarded(async move { step.run(&context).await }).await
+}
+
+async fn check_window(context: &Context, source: TvSource) -> Result<(), String> {
+    let context = context.clone();
+    guarded(async move {
+        tv_windows::check(&context.platform, &context.config, source).await.map_err(|error| error.to_string())
+    })
+    .await
 }
 
 async fn guarded<T: Send + 'static>(

@@ -64,6 +64,10 @@
       </div>
     {/if}
 
+    {#if snapshot?.tvProblem}
+      <div class="notice bad" role="alert">Las teles pueden verse vacías. {snapshot.tvProblem}</div>
+    {/if}
+
     {#if snapshot?.sessionProblem}
       <div class="notice bad" role="alert">
         Los botones funcionan igual. {snapshot.sessionProblem}

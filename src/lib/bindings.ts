@@ -335,6 +335,8 @@ export type Snapshot = {
 	zoomTitleProblem?: string | null,
 	/**  The same for the window of JW Library for the TVs. */
 	jwTitleProblem?: string | null,
+	/**  Why the TVs may be empty although JW Library was put on them. Gone as soon as it is solved. */
+	tvProblem?: string | null,
 	/**  Why the file of what is going on could not be saved or deleted. It blocks nothing. */
 	sessionProblem?: string | null,
 	update?: UpdateOffer | null,
