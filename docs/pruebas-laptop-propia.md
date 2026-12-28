@@ -76,13 +76,17 @@ Con OBS, Zoom (en la reunión) y JW Library abiertos, pulsa **Revisar sistema**.
 - [ ] **Abrir proyector** lo abre en el **monitor externo**, no en la laptop. Así se comprueba que funciona con la pantalla interna al 125 %.
 - [ ] Todo sale en verde:
   - Configuración, Pantallas, Timer ("Este equipo no tiene timer");
-  - OBS, Escenas de OBS, Fuentes del proyector, Proyector de OBS ("Abierto en las teles");
+  - OBS, Escenas de OBS, Cámara virtual de OBS, Fuentes del proyector, Proyector de OBS ("Abierto en las teles");
   - Capturas de Zoom en OBS y Capturas de JW Library en OBS;
   - Ventana principal de Zoom, Segunda ventana de Zoom, Ventana multimedia de JW Library;
   - Reunión de Zoom, Panel de participantes, Nuestra cámara en Zoom;
   - **Menú de Zoom:** "Se abre y se cierra. Nuestra cámara no está destacada".
 - [ ] Mientras revisa, en Zoom se abre y se cierra solo el menú de la fila de la laptop. **No se elige nada.**
 - [ ] El ratón no se mueve.
+- [ ] Los resultados aparecen **uno por uno**, y arriba dice qué está revisando. "Todo está listo" sale solo al final.
+- [ ] **Cámara virtual apagada:** en OBS pulsa "Detener cámara virtual" y revisa otra vez. Sale en rojo y dice cómo encenderla. La app no la enciende. Vuelve a iniciarla.
+- [ ] **Interrumpir la revisión:** púlsala otra vez y, cuando diga "Menú de Zoom", pulsa una tecla rápida o un botón que haga algo (por ejemplo **Poner discursante**, y luego regresa). La acción empieza y **no queda abierto ningún menú** en Zoom. La ventana conserva lo que ya había revisado y dice que se detuvo porque empezó una acción.
+- [ ] Mientras corre una acción, **Revisar sistema** y **Leer participantes** no se pueden pulsar.
 
 Si algo sale en rojo, anota el texto exacto.
 

@@ -93,6 +93,7 @@ impl Engine {
         self.emit();
 
         let start = Instant::now();
+        self.stop_looking().await;
         let moved = self.tested.clone();
         let result = guarded(async move {
             let limits = Limits::new(&context.config.timing, false);

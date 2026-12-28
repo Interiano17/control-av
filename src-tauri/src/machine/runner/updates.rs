@@ -176,6 +176,7 @@ impl Engine {
             .advance_update(UpdateStage::Downloading, UpdateStage::Installing, meeting)
             .map_err(|reason| format!("La actualización no se instaló. {reason}"))?;
         self.emit();
+        self.stop_looking().await;
 
         // On Windows the app closes without coming back from here.
         self.log_file.write(Kind::Note, "La actualización ya se descargó. La app se cierra para instalarla");

@@ -14,7 +14,8 @@ export const commands = {
 	chooseParticipant: (slot: number, participantId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("choose_participant", { slot, participantId }, options),
 	saveAssignment: (names: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("save_assignment", { names }, options),
 	removeAssignment: (names: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_assignment", { names }, options),
-	checkSystem: (options?: InvokeOptions) => __TAURI_INVOKE<CheckItem[]>("check_system", undefined, options),
+	/** The results arrive with `SystemCheckChanged`, one by one. */
+	checkSystem: (options?: InvokeOptions) => __TAURI_INVOKE<null>("check_system", undefined, options),
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
@@ -43,6 +44,7 @@ export const commands = {
 export const events = {
 	shortcutRejected: makeEvent<ShortcutRejected, ShortcutRejected>("shortcut-rejected"),
 	snapshotChanged: makeEvent<SnapshotChanged, SnapshotChanged>("snapshot-changed"),
+	systemCheckChanged: makeEvent<SystemCheckChanged, SystemCheckChanged>("system-check-changed"),
 };
 
 /** Built-in Tauri events */
@@ -117,6 +119,13 @@ export type CheckItem = {
 	detail: string,
 	fix?: CheckFix | null,
 };
+
+/**  How far "Revisar sistema" is. */
+export type CheckStage = { kind: "checking"; 
+/**  What is being looked at. */
+label: string } | { kind: "done" } | 
+/**  An action started, so the rest was not looked at. */
+{ kind: "stopped" };
 
 export type CheckStatus = "ok" | "problem" | 
 /**  The app cannot check it. The volunteer has to look. */
@@ -284,13 +293,14 @@ export type ShortcutConfig = {
 /**  A shortcut that could not be used, with the same message its button would give. */
 export type ShortcutRejected = string;
 
-export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "projectorOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | 
+export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "virtualCamera"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "projectorOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | 
 /**  Somebody leaves the meeting or comes back. */
 { kind: "present"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
 
 /**  What the simulator panel shows. */
 export type SimulatorState = {
 	obsConnected: boolean,
+	virtualCamera: boolean,
 	inMeeting: boolean,
 	tvConnected: boolean,
 	jwOpen: boolean,
@@ -332,6 +342,8 @@ export type Snapshot = {
 	running?: RunningStep | null,
 	/**  Buttons that can be pressed now. */
 	allowed: Action[],
+	/**  Whether "Revisar sistema" and "Leer participantes" can be used now. */
+	canCheck: boolean,
 	slots: Slot[],
 	savedAssignments: string[][],
 	health: Health,
@@ -377,6 +389,15 @@ export type Sources = {
 	windows: Source,
 	zoom: Source,
 };
+
+/**  All that is known so far, so the results of two checks never mix. */
+export type SystemCheck = {
+	items: CheckItem[],
+	stage: CheckStage,
+};
+
+/**  "Revisar sistema" has another result, or ended. Everything found so far goes each time. */
+export type SystemCheckChanged = SystemCheck;
 
 /**  How to recognize the timer, which the app never touches. Its screen is with the others. */
 export type TimerConfig = {
@@ -561,7 +582,7 @@ export type MockCommandHandlers = {
     chooseParticipant: (args: { slot: number; participantId: string }) => null | Promise<null>,
     saveAssignment: (args: { names: string[] }) => null | Promise<null>,
     removeAssignment: (args: { names: string[] }) => null | Promise<null>,
-    checkSystem: () => CheckItem[] | Promise<CheckItem[]>,
+    checkSystem: () => null | Promise<null>,
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
     listScenes: () => string[] | Promise<string[]>,

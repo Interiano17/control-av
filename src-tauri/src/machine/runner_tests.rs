@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::checks::CheckStatus;
+use crate::checks::{CheckItem, CheckStatus};
 use crate::config::ShortcutConfig;
 use crate::platform::mock::{
     display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
@@ -180,6 +180,15 @@ impl Lab {
         assert!(self.engine.snapshot().slots.is_empty());
     }
 
+    /// Everything that "Revisar sistema" found, once it ends.
+    async fn check_system(&self) -> Vec<CheckItem> {
+        let last = Mutex::new(None);
+        self.engine.check_system(|check| *last.lock().unwrap() = Some(check.clone())).await.unwrap();
+        let check: SystemCheck = last.into_inner().unwrap().unwrap();
+        assert_eq!(check.stage, CheckStage::Done);
+        check.items
+    }
+
     fn check(&self, items: &[CheckItem], label: &str) -> (CheckStatus, String) {
         let item = items.iter().find(|item| item.label == label).unwrap_or_else(|| panic!("{label}"));
         (item.status, item.detail.clone())
@@ -290,7 +299,7 @@ async fn an_assignment_for_one_can_use_the_second_window() {
     config.zoom.assignment_window = crate::config::ZoomWindow::Second;
     config.obs.sources.assignment = config.obs.sources.speaker.clone();
     let lab = Lab::with_config(config);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     assert_eq!(lab.check(&items, "Capturas de Zoom en OBS").0, CheckStatus::Ok);
     lab.camera("jose", true);
     lab.engine.prepare(&["José".into(), " ".into()]).await.unwrap();
@@ -458,13 +467,12 @@ async fn missing_settings_are_explained() {
 #[tokio::test(start_paused = true)]
 async fn the_system_check_reports_each_problem() {
     let lab = Lab::new();
-    assert!(lab.engine.check_system().await.iter().all(|item| item.status == CheckStatus::Ok));
+    assert!(lab.check_system().await.iter().all(|item| item.status == CheckStatus::Ok));
     lab.system.simulate(SimulatorChange::ObsConnected { on: false });
     lab.system.simulate(SimulatorChange::TvConnected { on: false });
     lab.system.simulate(SimulatorChange::JwOpen { on: false });
     lab.system.simulate(SimulatorChange::InMeeting { on: false });
     let failed: Vec<String> = lab
-        .engine
         .check_system()
         .await
         .into_iter()
@@ -477,6 +485,7 @@ async fn the_system_check_reports_each_problem() {
             "Pantallas",
             "OBS",
             "Escenas de OBS",
+            "Cámara virtual de OBS",
             "Fuentes del proyector",
             // Without the TVs it cannot be on them.
             "Proyector de OBS",
@@ -751,7 +760,7 @@ async fn assignments_wait_until_the_app_can_read_zoom() {
 #[tokio::test(start_paused = true)]
 async fn the_system_check_asks_the_volunteer_to_look_at_zoom() {
     let lab = Lab::with_zoom_by_hand();
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     assert!(items.iter().all(|item| item.status != CheckStatus::Problem));
     let by_hand: Vec<_> =
         items.iter().filter(|item| item.status == CheckStatus::ByHand).map(|item| item.label.as_str()).collect();
@@ -789,7 +798,7 @@ async fn without_the_timer_settings_no_button_moves_a_window() {
         assert!(matches!(&state, AppState::Error { message, .. } if message.contains("timer")), "{action:?} {state:?}");
         assert!(lab.changes_to_windows().is_empty(), "{action:?}");
     }
-    let items = Lab::with_config(config).engine.check_system().await;
+    let items = Lab::with_config(config).check_system().await;
     let timer = items.iter().find(|item| item.label == "Timer").unwrap();
     assert_eq!(timer.status, CheckStatus::Problem);
 }
@@ -798,7 +807,7 @@ async fn without_the_timer_settings_no_button_moves_a_window() {
 async fn the_system_check_notices_that_the_timer_program_is_another_one() {
     let mut config = Config::simulated();
     config.timer.program = "Viejo".into();
-    let items = Lab::with_config(config).engine.check_system().await;
+    let items = Lab::with_config(config).check_system().await;
     let timer = items.iter().find(|item| item.label == "Timer").unwrap();
     assert!(timer.status == CheckStatus::Problem && timer.detail.contains("Viejo"));
 }
@@ -907,7 +916,7 @@ async fn with_any_doubt_no_zoom_window_is_renamed() {
         let problem = title_problem(&lab);
         assert_eq!(problem.is_some(), expected.is_some(), "{case}: {problem:?}");
         assert!(problem.unwrap_or_default().contains(expected.unwrap_or_default()), "{case}");
-        let items = lab.engine.check_system().await;
+        let items = lab.check_system().await;
         let second = items.iter().find(|item| item.label == "Segunda ventana de Zoom").unwrap();
         assert_eq!(second.status, CheckStatus::Problem, "{case}");
     }
@@ -920,7 +929,7 @@ async fn the_title_waits_until_a_sequence_ends() {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(lab.engine.snapshot().running.is_some());
         lab.engine.refresh().await;
-        lab.engine.check_system().await;
+        assert!(lab.engine.check_system(|_| {}).await.is_err());
     };
     tokio::join!(lab.run(Action::Restore), refresh);
     assert_eq!(renames(&lab), 0);
@@ -932,7 +941,7 @@ async fn the_title_waits_until_a_sequence_ends() {
 async fn the_system_check_looks_at_both_zoom_windows() {
     let lab = Lab::just_opened(Config::simulated());
     let check = async |label: &str| {
-        let items = lab.engine.check_system().await;
+        let items = lab.check_system().await;
         items.into_iter().find(|item| item.label == label).map(|item| (item.status, item.detail)).unwrap()
     };
     let (status, detail) = check("Segunda ventana de Zoom").await;
@@ -1012,7 +1021,7 @@ async fn with_any_doubt_no_jw_window_is_renamed_or_raised() {
     assert_eq!(renames(&lab), 0);
     assert!(jw_problem(&lab).unwrap().contains("Hay 2 ventanas"));
     assert!(!lab.engine.snapshot().health.jw);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, "Ventana multimedia de JW Library");
     assert!(status == CheckStatus::Problem && detail.contains("mueve la principal"), "{detail}");
     lab.run(Action::EndZoom).await;
@@ -1032,7 +1041,7 @@ async fn without_the_settings_or_the_tvs_there_is_no_jw_title_to_warn_about() {
         edit(&mut config);
         let lab = Lab::just_opened(config);
         lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
-        let items = lab.engine.check_system().await;
+        let items = lab.check_system().await;
         assert_eq!((renames(&lab), jw_problem(&lab)), (0, None), "{case}");
         for label in ["Ventana multimedia de JW Library", "Capturas de JW Library en OBS"] {
             let (status, detail) = lab.check(&items, label);
@@ -1051,7 +1060,7 @@ async fn the_system_check_reads_what_each_jw_capture_looks_for() {
     let old = CaptureTarget { title: JW.into(), program: format!("{SIMULATED_JW}.exe"), by_title: true };
 
     let lab = Lab::new();
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, label);
     assert!(status == CheckStatus::Ok && detail.contains(SIMULATED_JW_MEDIA_TITLE), "{detail}");
     assert!(!detail.contains("revísala"), "{detail}");
@@ -1060,14 +1069,14 @@ async fn the_system_check_reads_what_each_jw_capture_looks_for() {
 
     // The one of the projector.
     lab.system.edit_capture(SIMULATED_JW_SOURCE, |target| *target = old.clone());
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, label);
     assert!(status == CheckStatus::Problem && detail.contains("debe buscar"), "{detail}");
 
     // Another one, only in the scene that goes to Zoom with the image.
     let lab = Lab::new();
     lab.system.add_capture(SIMULATED_IMAGE_SCENE, "Imagen", old);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, label);
     assert!(status == CheckStatus::Problem && detail.contains("«Imagen»"), "{detail}");
 
@@ -1077,7 +1086,7 @@ async fn the_system_check_reads_what_each_jw_capture_looks_for() {
     let lab = Lab::with_config(config);
     let reloj = CaptureTarget { title: "Reloj".into(), program: "reloj.exe".into(), by_title: false };
     lab.system.add_capture("Partes", "Reloj", reloj);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, label);
     assert!(status == CheckStatus::Ok && detail.contains("«Partes»") && detail.contains("revísala"), "{detail}");
 }
@@ -1378,7 +1387,7 @@ async fn with_any_doubt_no_projector_is_opened_or_closed() {
     lab.system.open_window(projector(20, 2));
     lab.run(Action::PutSpeaker).await;
     assert_eq!(lab.on_tv(), SHOWS_SPEAKER);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, "Proyector de OBS");
     assert!(status == CheckStatus::Problem && detail.contains("pantalla 2"), "{detail}");
     lab.run(Action::EndZoom).await;
@@ -1390,14 +1399,14 @@ async fn with_any_doubt_no_projector_is_opened_or_closed() {
 async fn the_system_check_offers_to_open_the_projector() {
     let lab = Lab::new();
     lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let item = items.iter().find(|item| item.label == "Proyector de OBS").unwrap();
     assert_eq!((item.status, item.fix), (CheckStatus::Problem, Some(crate::checks::CheckFix::OpenProjector)));
 
     lab.engine.open_projector().await.unwrap();
     assert_eq!(lab.on_tv(), SHOWS_JW);
     assert_eq!(lab.engine.snapshot().log[0].level, LogLevel::Ok);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     assert_eq!(lab.check(&items, "Proyector de OBS"), (CheckStatus::Ok, "Abierto en las teles".into()));
     lab.system.take_changes();
     lab.engine.open_projector().await.unwrap();
@@ -1414,14 +1423,14 @@ async fn the_system_check_reads_what_each_zoom_capture_looks_for() {
     let mut config = Config::simulated();
     config.windows.zoom_second_title = "Otro título".into();
     let lab = Lab::with_config(config);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, "Capturas de Zoom en OBS");
     assert!(status == CheckStatus::Problem && detail.contains("debe buscar «Otro título»"), "{detail}");
 
     let mut config = Config::simulated();
     config.zoom.assignment_window = crate::config::ZoomWindow::Second;
     let lab = Lab::with_config(config);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, "Capturas de Zoom en OBS");
     assert!(status == CheckStatus::Problem && detail.contains(ZOOM) && detail.contains(SPEAKER_RENAMED), "{detail}");
     assert!(lab.system.take_changes().iter().all(|change| change.what == "rename"), "it only reads OBS");
@@ -1429,7 +1438,7 @@ async fn the_system_check_reads_what_each_zoom_capture_looks_for() {
     let mut config = Config::simulated();
     config.obs.sources.speaker = "Otra".into();
     let lab = Lab::with_config(config);
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     assert_eq!(lab.check(&items, "Fuentes del proyector").0, CheckStatus::Problem);
 }
 
@@ -1626,7 +1635,7 @@ async fn reading_zoom_still_leaves_the_spotlights_by_hand() {
     assert!(lab.engine.snapshot().zoom_task.unwrap().contains("destaca nuestra cámara"));
     assert!(lab.system.spotlighted().is_empty(), "the app must not spotlight yet");
 
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     let zoom: Vec<_> = items
         .iter()
         .filter(|item| {
@@ -1656,7 +1665,7 @@ async fn a_doubt_about_our_row_stops_before_spotlighting() {
     people[0].video_on = false;
     lab.system.set_participants(people);
 
-    let camera = lab.engine.check_system().await.into_iter().find(|item| item.label == "Nuestra cámara en Zoom");
+    let camera = lab.check_system().await.into_iter().find(|item| item.label == "Nuestra cámara en Zoom");
     assert!(camera.is_some_and(|item| item.status == CheckStatus::Problem && item.detail.contains("no dice")));
     lab.run(Action::ShowImage).await;
     let AppState::Error { step, message, .. } = lab.state() else { panic!("it should stop") };
@@ -1669,7 +1678,7 @@ async fn a_doubt_about_our_row_stops_before_spotlighting() {
 async fn the_panel_on_the_tvs_is_not_read() {
     let lab = Lab::new();
     lab.system.move_panel(crate::platform::desk::Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
-    let panel = lab.engine.check_system().await.into_iter().find(|item| item.label == "Panel de participantes");
+    let panel = lab.check_system().await.into_iter().find(|item| item.label == "Panel de participantes");
     assert!(panel.is_some_and(|item| item.status == CheckStatus::Problem));
     lab.engine.prepare(&["Carlos Méndez".into()]).await.unwrap();
     assert!(lab.engine.snapshot().slots.iter().all(|slot| slot.ready().is_none()));
@@ -2026,7 +2035,7 @@ async fn our_spotlight_replaces_the_one_of_the_speaker() {
     lab.engine.test_zoom("carlos".into(), crate::machine::runner::zoom_test::ZoomTest::Spotlight).await.unwrap();
     lab.go_to(Mode::ImageShown).await;
     assert_eq!(lab.system.spotlighted(), ["own"], "«Reemplazar destacado»");
-    let items = lab.engine.check_system().await;
+    let items = lab.check_system().await;
     assert_eq!(
         lab.check(&items, "Menú de Zoom"),
         (CheckStatus::Ok, "Se abre y se cierra. Nuestra cámara está destacada".into())
@@ -2626,6 +2635,8 @@ struct SlowZoom {
     reads: Arc<std::sync::atomic::AtomicUsize>,
     /// What was asked or removed, and whose.
     calls: Arc<Mutex<Vec<String>>>,
+    /// What takes to close the menu that was open.
+    closing: Duration,
 }
 
 type Answer<T> = Result<T, crate::platform::PlatformError>;
@@ -2657,6 +2668,10 @@ impl crate::platform::ZoomController for SlowZoom {
         self.calls.lock().unwrap().push(format!("remove {id}"));
         self.zoom.remove_spotlight(config, id).await
     }
+    async fn settle(&self) {
+        tokio::time::sleep(self.closing).await;
+        self.calls.lock().unwrap().push("settled".into());
+    }
 }
 
 /// A lab where reading the panel takes `took`, and how many times it was read.
@@ -2665,7 +2680,8 @@ fn slow_lab(took: Duration) -> (Lab, impl Fn() -> usize) {
     let counter = reads.clone();
     let lab = Lab::with_platform(Config::simulated(), |platform| {
         let zoom = platform.zoom.clone().unwrap();
-        Platform { zoom: Some(Arc::new(SlowZoom { zoom, took, reads: counter, calls: Arc::default() })), ..platform }
+        let slow = SlowZoom { zoom, took, reads: counter, calls: Arc::default(), closing: Duration::ZERO };
+        Platform { zoom: Some(Arc::new(slow)), ..platform }
     });
     (lab, move || reads.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -2676,7 +2692,8 @@ fn watched_lab() -> (Lab, Arc<Mutex<Vec<String>>>) {
     let kept = calls.clone();
     let lab = Lab::with_platform(Config::simulated(), |platform| {
         let zoom = platform.zoom.clone().unwrap();
-        let watched = SlowZoom { zoom, took: Duration::ZERO, reads: Arc::default(), calls: kept };
+        let (took, closing) = (Duration::ZERO, Duration::ZERO);
+        let watched = SlowZoom { zoom, took, reads: Arc::default(), calls: kept, closing };
         Platform { zoom: Some(Arc::new(watched)), ..platform }
     });
     (lab, calls)
@@ -2962,4 +2979,154 @@ async fn each_file_that_cannot_be_used_has_its_own_warning_and_its_copy() {
     let mut kept = copies(&lab);
     kept.sort();
     assert_eq!(kept, ["[ roto", bad]);
+}
+
+/// A lab of the trial app where the panel takes a second to read, and closing a menu takes `closing`.
+fn checking_lab(closing: Duration) -> (Lab, Arc<Mutex<Vec<String>>>) {
+    let calls = Arc::<Mutex<Vec<String>>>::default();
+    let kept = calls.clone();
+    let lab = Lab::with_platform(Config::simulated(), |platform| {
+        let zoom = platform.zoom.clone().unwrap();
+        let slow = SlowZoom { zoom, took: Duration::from_secs(1), reads: Arc::default(), calls: kept, closing };
+        Platform { zoom: Some(Arc::new(slow)), trial: true, ..platform }
+    });
+    (lab, calls)
+}
+
+/// "Revisar sistema" in the middle of reading the panel, and everything it reports.
+async fn half_checked(lab: &Lab) -> (tokio::task::JoinHandle<Result<(), String>>, Arc<Mutex<Vec<SystemCheck>>>) {
+    let reports = Arc::<Mutex<Vec<SystemCheck>>>::default();
+    let (engine, sink) = (lab.engine.clone(), reports.clone());
+    let check =
+        tokio::spawn(async move { engine.check_system(|check| sink.lock().unwrap().push(check.clone())).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let label = "Panel de participantes".to_string();
+    assert_eq!(reports.lock().unwrap().last().unwrap().stage, CheckStage::Checking { label });
+    (check, reports)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_system_check_says_whether_the_virtual_camera_is_on() {
+    let lab = Lab::new();
+    let label = "Cámara virtual de OBS";
+    let items = lab.check_system().await;
+    let after = items.iter().position(|item| item.label == "Escenas de OBS").unwrap() + 1;
+    assert_eq!((items[after].label.as_str(), items[after].status), (label, CheckStatus::Ok));
+
+    lab.system.simulate(SimulatorChange::VirtualCamera { on: false });
+    let (status, detail) = lab.check(&lab.check_system().await, label);
+    assert!(status == CheckStatus::Problem && detail.contains("Iniciar cámara virtual"), "{detail}");
+    assert!(!lab.system.simulator_state().virtual_camera, "it only looks");
+
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    let (status, detail) = lab.check(&lab.check_system().await, label);
+    assert_eq!((status, detail), (CheckStatus::Problem, crate::platform::PlatformError::ObsDisconnected.to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_result_is_reported_as_soon_as_it_is_there() {
+    let (lab, _) = checking_lab(Duration::ZERO);
+    let (check, reports) = half_checked(&lab).await;
+    let found = reports.lock().unwrap().last().unwrap().items.len();
+    assert!(found > 7, "{found}");
+    check.await.unwrap().unwrap();
+    let reports = reports.lock().unwrap();
+    assert!(reports[0].items.is_empty(), "nothing from another check");
+    for pair in reports.windows(2) {
+        assert!(pair[1].items.len() <= pair[0].items.len() + 1, "one by one");
+    }
+    let labels: Vec<&String> = reports.last().unwrap().items.iter().map(|item| &item.label).collect();
+    let looked: Vec<&String> = reports
+        .iter()
+        .filter_map(|check| if let CheckStage::Checking { label } = &check.stage { Some(label) } else { None })
+        .collect();
+    assert_eq!(looked[1..], labels[1..], "it says what it is looking at");
+    let ended = reports.iter().filter(|check| check.stage == CheckStage::Done).count();
+    assert_eq!((ended, &reports.last().unwrap().stage), (1, &CheckStage::Done));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_stops_the_system_check_and_waits_for_zoom() {
+    // Closing the menu may never end, and the action cannot wait forever.
+    for (closing, waited) in [(1, 1), (60, 4)] {
+        let (lab, calls) = checking_lab(Duration::from_secs(closing));
+        let (check, reports) = half_checked(&lab).await;
+        let found = reports.lock().unwrap().last().unwrap().items.clone();
+        let engine = lab.engine.clone();
+        let start = Instant::now();
+        let action = tokio::spawn(async move { engine.run(Action::PutSpeaker).await });
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(lab.system.take_changes().is_empty(), "no step yet");
+        assert!(lab.seen.lock().unwrap().last().unwrap().running.is_some(), "and the screen says that it started");
+        action.await.unwrap().unwrap();
+        assert!(start.elapsed() >= Duration::from_secs(waited), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(waited + 2), "{:?}", start.elapsed());
+        assert_eq!(calls.lock().unwrap().contains(&"settled".to_string()), closing == 1);
+        assert_eq!(lab.state(), AppState::SpeakerOnTv);
+
+        check.await.unwrap().unwrap();
+        let last = reports.lock().unwrap().last().unwrap().clone();
+        assert_eq!(last, SystemCheck { items: found, stage: CheckStage::Stopped }, "what was seen stays");
+        // And another one can start.
+        lab.check_system().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_does_not_wait_when_nothing_is_being_checked() {
+    let (lab, calls) = checking_lab(Duration::from_secs(2));
+    lab.run(Action::PutSpeaker).await;
+    assert!(!calls.lock().unwrap().contains(&"settled".to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_that_uses_the_equipment_stops_the_system_check() {
+    for case in ["projector", "window", "zoom", "update"] {
+        let (lab, _) = checking_lab(Duration::ZERO);
+        lab.engine.check_for_update().await;
+        let (check, reports) = half_checked(&lab).await;
+        match case {
+            "projector" => lab.engine.open_projector().await.unwrap(),
+            "window" => drop(lab.engine.test_window(WindowRole::ZoomMain, window_test::WindowTest::Raise).await),
+            "zoom" => drop(lab.engine.test_zoom("jose".into(), zoom_test::ZoomTest::Check).await.unwrap()),
+            _ => lab.engine.install_update().await.unwrap(),
+        }
+        check.await.unwrap().unwrap();
+        assert_eq!(reports.lock().unwrap().last().unwrap().stage, CheckStage::Stopped, "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn there_is_one_check_at_a_time_and_none_during_an_action() {
+    let (lab, _) = checking_lab(Duration::ZERO);
+    let (check, _) = half_checked(&lab).await;
+    assert!(lab.engine.check_system(|_| panic!("it did not start")).await.unwrap_err().contains("Ya hay una revisión"));
+    assert!(lab.engine.read_zoom().await.unwrap_err().contains("Ya hay una revisión"));
+    check.await.unwrap().unwrap();
+
+    assert!(lab.engine.snapshot().can_check);
+    let during = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!lab.engine.snapshot().can_check);
+        let wait = "Espera a que termine la acción en curso.";
+        assert_eq!(lab.engine.check_system(|_| panic!("it did not start")).await.unwrap_err(), wait);
+        assert_eq!(lab.engine.read_zoom().await.unwrap_err(), wait);
+    };
+    tokio::join!(lab.run(Action::PutSpeaker), during);
+    assert!(lab.engine.snapshot().can_check);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_stops_the_reading_of_the_trial_app() {
+    let lab = Lab::trial();
+    lab.system.set_in_sight(1);
+    let engine = lab.engine.clone();
+    let reading = tokio::spawn(async move { engine.read_zoom().await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    lab.run(Action::PutSpeaker).await;
+    let row = lab.system.first_row();
+    assert!(row > 0, "it was moving the list");
+    assert!(reading.await.unwrap().unwrap_err().contains("La lectura se detuvo"));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(lab.system.first_row(), row, "and it went no further");
 }

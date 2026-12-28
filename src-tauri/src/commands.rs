@@ -3,9 +3,11 @@
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
+use tauri_specta::Event;
 
-use crate::checks::CheckItem;
+use crate::checks::SystemCheck;
 use crate::config::{Config, WindowRole};
+use crate::events::SystemCheckChanged;
 use crate::machine::runner::window_test::WindowTest;
 use crate::machine::runner::zoom_test::{ZoomReading, ZoomTest};
 use crate::machine::runner::{CloseAnswer, Engine, Snapshot};
@@ -51,9 +53,13 @@ pub fn remove_assignment(engine: EngineState<'_>, names: Vec<String>) -> Result<
     engine.remove_assignment(&names)
 }
 
+/// The results arrive with `SystemCheckChanged`, one by one.
 #[tauri::command]
-pub async fn check_system(engine: EngineState<'_>) -> Result<Vec<CheckItem>, String> {
-    Ok(engine.check_system().await)
+pub async fn check_system(app: AppHandle, engine: EngineState<'_>) -> Result<(), String> {
+    let report = |check: &SystemCheck| {
+        let _ = SystemCheckChanged(check.clone()).emit(&app);
+    };
+    engine.check_system(report).await
 }
 
 #[tauri::command]

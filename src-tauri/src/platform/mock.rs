@@ -49,6 +49,7 @@ struct Item {
 
 struct World {
     obs_connected: bool,
+    virtual_camera: bool,
     scenes: Vec<String>,
     scene: String,
     items: Vec<Item>,
@@ -79,6 +80,7 @@ struct World {
 #[serde(rename_all = "camelCase")]
 pub struct SimulatorState {
     pub obs_connected: bool,
+    pub virtual_camera: bool,
     pub in_meeting: bool,
     pub tv_connected: bool,
     pub jw_open: bool,
@@ -97,6 +99,9 @@ pub struct SimulatorState {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SimulatorChange {
     ObsConnected {
+        on: bool,
+    },
+    VirtualCamera {
         on: bool,
     },
     InMeeting {
@@ -314,6 +319,7 @@ impl MockSystem {
             delay,
             world: Mutex::new(World {
                 obs_connected: true,
+                virtual_camera: true,
                 scenes: ["Discursante", SIMULATED_IMAGE_SCENE, "Lector", "Partes", SIMULATED_PROJECTOR_SCENE]
                     .map(String::from)
                     .to_vec(),
@@ -416,6 +422,7 @@ impl MockSystem {
         let world = self.world();
         SimulatorState {
             obs_connected: world.obs_connected,
+            virtual_camera: world.virtual_camera,
             in_meeting: world.in_meeting,
             tv_connected: world.desk.displays.iter().any(|display| display.index == TV),
             jw_open: world.desk.windows.iter().any(|window| window.id == JW_WINDOW),
@@ -434,6 +441,7 @@ impl MockSystem {
         let mut world = self.world();
         match change {
             SimulatorChange::ObsConnected { on } => world.obs_connected = on,
+            SimulatorChange::VirtualCamera { on } => world.virtual_camera = on,
             SimulatorChange::InMeeting { on } => world.in_meeting = on,
             SimulatorChange::TvConnected { on } => {
                 world.desk.displays.retain(|display| display.index != TV);
@@ -843,6 +851,12 @@ impl Obs for MockSystem {
             Ok(())
         })
         .await
+    }
+
+    async fn virtual_camera(&self) -> Result<bool> {
+        let world = self.world();
+        world.obs()?;
+        Ok(world.virtual_camera)
     }
 
     async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>> {

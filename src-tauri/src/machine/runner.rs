@@ -14,7 +14,7 @@ use super::sequences::{needed_on_tv, steps, within, Context, Projectors, Step};
 use super::state::{Action, AppState, Mode};
 use super::{jw_windows, tv_windows, zoom_windows};
 use crate::assignments::{clean_names, this_week, AssignmentsFile, Changed};
-use crate::checks::{self, CheckItem, Health};
+use crate::checks::{self, CheckStage, Health, Progress, SystemCheck};
 use crate::config::{Config, ConfigFile, TvSource, WindowRole};
 use crate::log_file::{Kind, LogFile};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
@@ -22,6 +22,7 @@ use crate::platform::{Display, Participant, ParticipantList, Platform, Sources, 
 use crate::session::{Session, SessionFile};
 use crate::storage::Loaded;
 
+mod checking;
 mod preparing;
 mod record;
 mod updates;
@@ -72,6 +73,8 @@ pub struct Snapshot {
     pub running: Option<RunningStep>,
     /// Buttons that can be pressed now.
     pub allowed: Vec<Action>,
+    /// Whether "Revisar sistema" and "Leer participantes" can be used now.
+    pub can_check: bool,
     pub slots: Vec<Slot>,
     pub saved_assignments: Vec<Vec<String>>,
     pub health: Health,
@@ -205,8 +208,10 @@ pub struct Engine {
     naming: tokio::sync::Mutex<()>,
     /// Who is in the meeting, while an assignment is prepared in a big one. Held while reading it.
     roster: tokio::sync::Mutex<Option<Roster>>,
-    /// A button was pressed, so whatever was moving the list of Zoom stops.
+    /// A button was pressed, so whatever was only looking stops.
     interrupt: tokio::sync::Notify,
+    /// Held by "Revisar sistema" and "Leer participantes" while they look, so there is one at a time.
+    checking: tokio::sync::Mutex<()>,
     /// What the interface shows changed.
     changed: tokio::sync::Notify,
     /// Held while looking at the TVs.
@@ -333,6 +338,7 @@ impl Engine {
             naming: tokio::sync::Mutex::default(),
             roster: tokio::sync::Mutex::default(),
             interrupt: tokio::sync::Notify::new(),
+            checking: tokio::sync::Mutex::default(),
             changed: tokio::sync::Notify::new(),
             watching: tokio::sync::Mutex::default(),
             inner: Mutex::new(Inner {
@@ -398,6 +404,7 @@ impl Engine {
             state: inner.state.clone(),
             running: inner.running.clone(),
             allowed: Action::ALL.into_iter().filter(|action| inner.can(*action)).collect(),
+            can_check: !inner.busy(),
             slots: inner.slots.clone(),
             saved_assignments: inner.saved_assignments.clone(),
             health: inner.health,
@@ -471,9 +478,9 @@ impl Engine {
             inner.presses += 1;
             (target, context, plan, labels, by_hand)
         };
-        self.interrupt.notify_waiters();
         let start_time = Instant::now();
         let what = format!("Acción «{}»", action.label());
+        self.stop_looking().await;
 
         // Before anything changes, so the volunteer opens the window and presses again.
         if let Some(source) = needed {
@@ -767,14 +774,6 @@ impl Engine {
         self.emit();
     }
 
-    pub async fn check_system(&self) -> Vec<CheckItem> {
-        // If the app has just opened, the windows may still have their old title.
-        self.name_windows().await;
-        let items = checks::check_system(&self.platform, &self.config()).await;
-        self.refresh().await;
-        items
-    }
-
     pub async fn scenes(&self) -> Vec<String> {
         within(READ_LIMIT, self.platform.obs.scenes()).await.unwrap_or_default()
     }
@@ -808,6 +807,7 @@ impl Engine {
         };
         self.emit();
         let start = Instant::now();
+        self.stop_looking().await;
         let label = step.label(&context);
         let result = run_guarded(step, &context).await;
         self.note_time(&format!("Acción «{label}»"), start, result.is_ok());

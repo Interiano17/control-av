@@ -112,7 +112,7 @@
   </main>
 
   <footer>
-    <button onclick={() => (checking = true)}>Revisar sistema</button>
+    <button disabled={!snapshot?.canCheck} onclick={() => (checking = true)}>Revisar sistema</button>
     <button onclick={() => (configuring = true)}>Configuración</button>
     <span class="hint muted">¿Te perdiste? Restaurar deja JW Library en las teles.</span>
     <button class="restore" disabled={!app.can("restore")} onclick={() => app.run("restore")}>Restaurar</button>
@@ -121,7 +121,7 @@
 </div>
 
 {#if checking}
-  <SystemCheck onclose={() => (checking = false)} />
+  <SystemCheck {app} onclose={() => (checking = false)} />
 {/if}
 {#if snapshot?.closeQuestion}
   <CloseQuestion {app} />

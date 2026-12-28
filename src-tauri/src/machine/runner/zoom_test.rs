@@ -4,7 +4,7 @@
 use super::*;
 use crate::machine::sequences::{act_and_verify, Limits};
 use crate::platform::zoom_search::Wanted;
-use crate::platform::Participant;
+use crate::platform::{Participant, ZoomController};
 
 /// What can be tried on one person.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -66,17 +66,24 @@ impl Engine {
         let Some(zoom) = &self.platform.zoom else {
             return Err("En esta computadora la app no lee Zoom: solo lo hace en Windows.".into());
         };
+        // It moves the list, and an action may need it.
+        let mut interrupted = std::pin::pin!(self.interrupt.notified());
+        interrupted.as_mut().enable();
+        let _turn = self.start_looking()?;
+        tokio::select! {
+            biased;
+            () = interrupted => {
+                Err("La lectura se detuvo porque empezó una acción. Púlsala otra vez cuando termine.".into())
+            }
+            reading = self.read_panel(zoom.as_ref()) => reading,
+        }
+    }
+
+    async fn read_panel(&self, zoom: &dyn ZoomController) -> Result<ZoomReading, String> {
         let config = self.config();
         let in_meeting = within(READ_LIMIT, zoom.in_meeting(&config)).await.map_err(|error| error.to_string())?;
         if !in_meeting {
             return Ok(ZoomReading { in_meeting, participants: vec![], total: None, complete: false, milliseconds: 0 });
-        }
-        {
-            // It moves the list, and a sequence may be using it.
-            let inner = self.inner();
-            if inner.busy() {
-                return Err("Espera a que termine la acción en curso.".into());
-            }
         }
         let start = Instant::now();
         let limit = READ_LIMIT + config.timing.search();
@@ -108,6 +115,7 @@ impl Engine {
         self.emit();
 
         let start = Instant::now();
+        self.stop_looking().await;
         let result = guarded(async move {
             let id = participant.as_str();
             let Some(expected) = test.expected() else {

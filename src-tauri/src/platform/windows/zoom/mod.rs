@@ -534,4 +534,8 @@ impl ZoomController for UiaZoom {
     async fn remove_spotlight(&self, config: &Config, id: &str) -> Result<()> {
         self.act(config, id, MenuAction::RemoveSpotlight).await
     }
+
+    async fn settle(&self) {
+        drop(self.0.turn.lock().await);
+    }
 }

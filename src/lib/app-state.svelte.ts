@@ -6,12 +6,15 @@ import {
   type SimulatorChange,
   type SimulatorState,
   type Snapshot,
+  type SystemCheck,
 } from "./bindings";
 
 /** Mirror of the state in Rust. It shows what arrives and sends requests; it decides nothing. */
 class AppStore {
   snapshot = $state.raw<Snapshot | null>(null);
   simulator = $state.raw<SimulatorState | null>(null);
+  /** The last "Revisar sistema". It fills in while the window is open or closed. */
+  check = $state.raw<SystemCheck | null>(null);
   /** Last request that could not be done. */
   notice = $state<string | null>(null);
 
@@ -22,6 +25,9 @@ class AppStore {
       this.snapshot = payload;
       if (this.simulator) void this.loadSimulator();
     });
+    const stopChecks = await events.systemCheckChanged.listen(({ payload }) => {
+      this.check = payload;
+    });
     const stopShortcuts = await events.shortcutRejected.listen(({ payload }) => {
       this.notice = payload;
     });
@@ -31,6 +37,7 @@ class AppStore {
     await this.loadSimulator();
     return () => {
       stopSnapshots();
+      stopChecks();
       stopShortcuts();
     };
   }
@@ -48,6 +55,12 @@ class AppStore {
   installUpdate = () => this.attempt(() => commands.installUpdate());
   dismissUpdate = () => this.attempt(() => commands.dismissUpdate());
   answerClose = (answer: CloseAnswer) => this.attempt(() => commands.answerClose(answer));
+
+  /** The results of the last one go away. The new ones arrive as events, one by one. */
+  async checkSystem() {
+    this.check = null;
+    await commands.checkSystem();
+  }
 
   async simulate(change: SimulatorChange) {
     await this.attempt(() => commands.changeSimulator(change));

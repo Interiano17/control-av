@@ -210,6 +210,8 @@ pub trait Obs: Send + Sync {
     async fn monitors(&self) -> Result<Vec<ObsMonitor>>;
     /// Opens a full screen projector of a scene. OBS cannot close it: `WindowManager` does.
     async fn open_projector(&self, scene: &str, monitor: u32) -> Result<()>;
+    /// Whether the virtual camera is on. Only reads.
+    async fn virtual_camera(&self) -> Result<bool>;
     /// What a window capture looks for, or `None` if that source is something else. Only reads.
     async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>>;
     /// Every window capture directly in a scene, with its name. Only reads.
@@ -286,6 +288,9 @@ pub trait ZoomController: Send + Sync {
     async fn add_spotlight(&self, config: &Config, id: &str) -> Result<()>;
     /// Nothing to do if not spotlighted.
     async fn remove_spotlight(&self, config: &Config, id: &str) -> Result<()>;
+    /// Waits until nothing of the app moves the list or has a menu open. What was dropped halfway may
+    /// still be closing its menu.
+    async fn settle(&self) {}
 }
 
 #[async_trait]

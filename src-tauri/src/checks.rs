@@ -1,5 +1,6 @@
 //! "Revisar sistema": what has to be ready before the meeting.
 
+use std::future::Future;
 use std::time::Duration;
 
 use tokio::time::timeout;
@@ -43,6 +44,26 @@ pub struct CheckItem {
     /// What was found, or what to do about it.
     pub detail: String,
     pub fix: Option<CheckFix>,
+}
+
+/// How far "Revisar sistema" is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CheckStage {
+    Checking {
+        /// What is being looked at.
+        label: String,
+    },
+    Done,
+    /// An action started, so the rest was not looked at.
+    Stopped,
+}
+
+/// All that is known so far, so the results of two checks never mix.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SystemCheck {
+    pub items: Vec<CheckItem>,
+    pub stage: CheckStage,
 }
 
 /// Lights in the top bar.
@@ -401,7 +422,42 @@ async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
     }
 }
 
-pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem> {
+async fn check_virtual_camera(platform: &Platform) -> Result<String> {
+    if platform.obs.virtual_camera().await? {
+        Ok("Encendida".into())
+    } else {
+        other("Está apagada: a Zoom no le llega la imagen. En OBS, pulsa “Iniciar cámara virtual”.")
+    }
+}
+
+/// Fills in one result after the other, and tells about each one.
+pub struct Progress<'a> {
+    pub check: SystemCheck,
+    report: &'a (dyn Fn(&SystemCheck) + Send + Sync),
+}
+
+impl<'a> Progress<'a> {
+    /// `first` is what is looked at before the results.
+    pub fn new(first: &str, report: &'a (dyn Fn(&SystemCheck) + Send + Sync)) -> Self {
+        let check = SystemCheck { items: vec![], stage: CheckStage::Checking { label: first.into() } };
+        report(&check);
+        Self { check, report }
+    }
+
+    pub fn enter(&mut self, stage: CheckStage) {
+        self.check.stage = stage;
+        (self.report)(&self.check);
+    }
+
+    async fn look(&mut self, label: &str, source: Source, limit: Duration, work: impl Future<Output = Result<String>>) {
+        self.enter(CheckStage::Checking { label: label.into() });
+        let result = within(limit, work).await;
+        self.check.items.push(item(label, source, result));
+    }
+}
+
+/// Dropping it leaves in `progress` what was already looked at.
+pub async fn check_system(platform: &Platform, config: &Config, progress: &mut Progress<'_>) {
     let sources = platform.sources;
     let missing = config.missing(platform.zoom_use());
     let settings = if missing.is_empty() {
@@ -415,54 +471,42 @@ pub async fn check_system(platform: &Platform, config: &Config) -> Vec<CheckItem
     };
 
     // One at a time: reading the scenes needs the OBS connection made just before.
-    let mut items = vec![
-        item("Configuración", Source::Real, settings),
-        item("Pantallas", sources.displays, within(LIMIT, check_displays(platform, config)).await),
-        item("Timer", sources.windows, within(LIMIT, check_timer(platform, config)).await),
-        item("OBS", sources.obs, within(LIMIT, obs).await),
-        item("Escenas de OBS", sources.obs, within(LIMIT, check_scenes(platform, config)).await),
-        item("Fuentes del proyector", sources.obs, within(LIMIT, check_projector_sources(platform, config)).await),
-    ];
+    progress.check.items.push(item("Configuración", Source::Real, settings));
+    progress.look("Pantallas", sources.displays, LIMIT, check_displays(platform, config)).await;
+    progress.look("Timer", sources.windows, LIMIT, check_timer(platform, config)).await;
+    progress.look("OBS", sources.obs, LIMIT, obs).await;
+    progress.look("Escenas de OBS", sources.obs, LIMIT, check_scenes(platform, config)).await;
+    progress.look("Cámara virtual de OBS", sources.obs, LIMIT, check_virtual_camera(platform)).await;
+    progress.look("Fuentes del proyector", sources.obs, LIMIT, check_projector_sources(platform, config)).await;
+
+    let label = "Proyector de OBS";
+    progress.enter(CheckStage::Checking { label: label.into() });
     let (projector, fix) =
         timeout(LIMIT, check_projector(platform, config)).await.unwrap_or_else(|_| (other("No hubo respuesta."), None));
-    items.push(CheckItem { fix, ..item("Proyector de OBS", sources.windows, projector) });
+    progress.check.items.push(CheckItem { fix, ..item(label, sources.windows, projector) });
+
     if let Some(zoom) = &platform.zoom {
         let reading = platform.zoom_reading();
         // Our own row may be out of sight in the panel.
         let search = LIMIT + config.timing.search();
-        items.extend([
-            item("Reunión de Zoom", reading, within(LIMIT, check_meeting(zoom.as_ref(), config)).await),
-            item("Panel de participantes", reading, within(LIMIT, check_panel(platform, config)).await),
-            item("Nuestra cámara en Zoom", reading, within(search, check_camera(platform, config)).await),
-        ]);
+        progress.look("Reunión de Zoom", reading, LIMIT, check_meeting(zoom.as_ref(), config)).await;
+        progress.look("Panel de participantes", reading, LIMIT, check_panel(platform, config)).await;
+        progress.look("Nuestra cámara en Zoom", reading, search, check_camera(platform, config)).await;
         // Only where the app spotlights: it is the only check that opens something in Zoom.
         if platform.zoom_use() == ZoomUse::Controls {
-            items.push(item("Menú de Zoom", reading, within(search, check_menu(platform, config)).await));
+            progress.look("Menú de Zoom", reading, search, check_menu(platform, config)).await;
         }
     } else {
-        items.extend([
+        progress.check.items.extend([
             by_hand("Reunión de Zoom", "Mira en Zoom que la reunión esté abierta."),
             by_hand("Nuestra cámara en Zoom", "Mira en Zoom que esté encendida."),
         ]);
     }
-    items.extend([
-        item(
-            "Ventana principal de Zoom",
-            sources.windows,
-            within(LIMIT, check_main_zoom_window(platform, config)).await,
-        ),
-        item(
-            "Segunda ventana de Zoom",
-            sources.windows,
-            within(LIMIT, check_second_zoom_window(platform, config)).await,
-        ),
-        item(
-            "Ventana multimedia de JW Library",
-            sources.windows,
-            within(LIMIT, check_jw_window(platform, config)).await,
-        ),
-        item("Capturas de Zoom en OBS", sources.obs, within(LIMIT, check_zoom_captures(platform, config)).await),
-        item("Capturas de JW Library en OBS", sources.obs, within(LIMIT, check_jw_captures(platform, config)).await),
-    ]);
-    items
+
+    let windows = sources.windows;
+    progress.look("Ventana principal de Zoom", windows, LIMIT, check_main_zoom_window(platform, config)).await;
+    progress.look("Segunda ventana de Zoom", windows, LIMIT, check_second_zoom_window(platform, config)).await;
+    progress.look("Ventana multimedia de JW Library", windows, LIMIT, check_jw_window(platform, config)).await;
+    progress.look("Capturas de Zoom en OBS", sources.obs, LIMIT, check_zoom_captures(platform, config)).await;
+    progress.look("Capturas de JW Library en OBS", sources.obs, LIMIT, check_jw_captures(platform, config)).await;
 }

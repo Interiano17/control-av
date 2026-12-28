@@ -279,6 +279,11 @@ impl Obs for ObsWebSocket {
         answer(client.ui().open_source_projector(OpenSourceProjector { source: scene.into(), location })).await
     }
 
+    async fn virtual_camera(&self) -> Result<bool> {
+        let client = self.client()?;
+        answer(client.virtual_cam().status()).await
+    }
+
     async fn window_capture(&self, source: &str) -> Result<Option<CaptureTarget>> {
         let client = self.client()?;
         let input = answer(client.inputs().settings::<Value>(source.into())).await?;

@@ -55,7 +55,7 @@
     prueba abre su menú y lo comprueba abriéndolo otra vez. Funciona cuando el estado es «Todo normal». El panel debe
     estar separado y fuera de las teles y del timer.
   </p>
-  <button disabled={busy} onclick={read}>{busy ? "Leyendo…" : "Leer participantes"}</button>
+  <button disabled={busy || !snapshot.canCheck} onclick={read}>{busy ? "Leyendo…" : "Leer participantes"}</button>
   {#if problem}<p class="bad" role="alert">{problem}</p>{/if}
   {#if reading && !reading.inMeeting}
     <p class="bad" role="status">Zoom no está en una reunión.</p>

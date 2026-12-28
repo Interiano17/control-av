@@ -1,6 +1,6 @@
 //! The real client against a small server that speaks like OBS.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -27,6 +27,7 @@ struct FakeObs {
     items: Arc<Mutex<Vec<FakeItem>>>,
     /// What each request to open a projector asked for.
     projectors: Arc<Mutex<Vec<Value>>>,
+    virtual_camera: Arc<AtomicBool>,
 }
 
 impl Default for FakeObs {
@@ -44,6 +45,7 @@ impl Default for FakeObs {
                 (4, "Doble", true),
             ])),
             projectors: Arc::default(),
+            virtual_camera: Arc::default(),
         }
     }
 }
@@ -147,6 +149,7 @@ impl FakeObs {
                 items.iter_mut().find(|item| item.0 == id).unwrap().2 = data["sceneItemEnabled"].as_bool().unwrap();
                 Value::Null
             }
+            "GetVirtualCamStatus" => json!({ "outputActive": self.virtual_camera.load(Ordering::SeqCst) }),
             "GetMonitorList" => json!({ "monitors": [
                 { "monitorName": "Laptop", "monitorIndex": 0, "monitorWidth": 1536, "monitorHeight": 864,
                   "monitorPositionX": 0, "monitorPositionY": 0 },
@@ -220,6 +223,18 @@ async fn opens_a_projector_on_the_monitor_it_is_given() {
     obs.open_projector("Teles", 1).await.unwrap();
     assert_eq!(obs.open_projector("Otra", 1).await, Err(PlatformError::SceneNotFound("Otra".into())));
     assert_eq!(*fake.projectors.lock().unwrap(), [json!({ "sourceName": "Teles", "monitorIndex": 1 })]);
+}
+
+#[tokio::test]
+async fn reads_whether_the_virtual_camera_is_on() {
+    let fake = FakeObs::default();
+    let (config, _task) = fake.start().await;
+    let obs = ObsWebSocket::default();
+    assert_eq!(obs.virtual_camera().await, Err(PlatformError::ObsDisconnected));
+    obs.connect(&config).await.unwrap();
+    assert_eq!(obs.virtual_camera().await, Ok(false));
+    fake.virtual_camera.store(true, Ordering::SeqCst);
+    assert_eq!(obs.virtual_camera().await, Ok(true));
 }
 
 #[tokio::test]

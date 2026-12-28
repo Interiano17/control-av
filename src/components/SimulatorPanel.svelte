@@ -11,6 +11,12 @@
     (
       [
         { kind: "obsConnected", label: "OBS abierto", on: simulator.obsConnected, source: sources.obs },
+        {
+          kind: "virtualCamera",
+          label: "Cámara virtual de OBS encendida",
+          on: simulator.virtualCamera,
+          source: sources.obs,
+        },
         { kind: "inMeeting", label: "Zoom en reunión", on: simulator.inMeeting, source: sources.zoom },
         { kind: "jwOpen", label: "Multimedia de JW Library abierta", on: simulator.jwOpen, source: sources.windows },
         {

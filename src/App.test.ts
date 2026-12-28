@@ -4,6 +4,8 @@ import App from "./App.svelte";
 import {
   events,
   mockCommands,
+  type CheckItem,
+  type CheckStage,
   type Config,
   type Display,
   type MockCommandHandlers,
@@ -16,6 +18,7 @@ const base: Snapshot = {
   state: { kind: "idle" },
   running: null,
   allowed: ["putSpeaker", "prepareAssignment", "restore"],
+  canCheck: true,
   slots: [],
   savedAssignments: [],
   health: { obs: true, zoom: true, jw: true, displays: false },
@@ -46,6 +49,12 @@ async function open(snapshot: Partial<Snapshot> = {}, handlers: Partial<MockComm
   await waitFor(() => expect(calls.calls.map((call) => call.command)).toContain("getSimulator"));
   calls.clear();
   return calls;
+}
+
+/** What Rust sends while "Revisar sistema" goes on. */
+async function report(items: CheckItem[], stage: CheckStage = { kind: "done" }) {
+  await events.systemCheckChanged.emit({ items, stage });
+  return null;
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -248,6 +257,7 @@ test("in the simulator somebody can leave the meeting and come back", async () =
     {
       getSimulator: () => ({
         obsConnected: true,
+        virtualCamera: true,
         inMeeting: true,
         tvConnected: true,
         jwOpen: true,
@@ -277,15 +287,85 @@ test("the system check lists problems", async () => {
   await open(
     {},
     {
-      checkSystem: () => [
+      checkSystem: () => report([
         { label: "OBS", source: "real", status: "ok", detail: "Conectado" },
         { label: "Pantallas", source: "simulated", status: "problem", detail: "Hay 3 y deberían ser 4." },
-      ],
+      ]),
     },
   );
   await fireEvent.click(button("Revisar sistema"));
   expect(await screen.findByText("Hay 1 cosa por resolver.")).toBeInTheDocument();
   expect(screen.getByText("Hay 3 y deberían ser 4.")).toBeInTheDocument();
+});
+
+const obsItem: CheckItem = { label: "OBS", source: "real", status: "ok", detail: "Conectado" };
+const cameraItem: CheckItem = {
+  label: "Cámara virtual de OBS",
+  source: "real",
+  status: "problem",
+  detail: "Está apagada: a Zoom no le llega la imagen.",
+};
+
+test("the system check fills in one by one and only sums up at the end", async () => {
+  await open({}, { checkSystem: () => report([], { kind: "checking", label: "OBS" }) });
+  await fireEvent.click(button("Revisar sistema"));
+  expect(await screen.findByText("Revisando: OBS…")).toBeInTheDocument();
+  expect(button("Revisar otra vez")).toBeDisabled();
+
+  await report([obsItem], { kind: "checking", label: "Cámara virtual de OBS" });
+  expect(await screen.findByText("Revisando: Cámara virtual de OBS…")).toBeInTheDocument();
+  expect(screen.getByText("Conectado")).toBeInTheDocument();
+  expect(screen.queryByText(/Todo está listo|por resolver/)).not.toBeInTheDocument();
+
+  await report([obsItem, cameraItem]);
+  expect(await screen.findByText("Hay 1 cosa por resolver.")).toBeInTheDocument();
+  expect(screen.queryByText(/Revisando/)).not.toBeInTheDocument();
+  expect(button("Revisar otra vez")).toBeEnabled();
+});
+
+test("a check stopped by an action keeps what it found and says why", async () => {
+  await open({}, { checkSystem: () => report([obsItem], { kind: "checking", label: "Reunión de Zoom" }) });
+  await fireEvent.click(button("Revisar sistema"));
+  await screen.findByText("Conectado");
+  await events.snapshotChanged.emit({ ...base, canCheck: false });
+  await report([obsItem], { kind: "stopped" });
+  expect(await screen.findByText(/La revisión se detuvo porque empezó una acción/)).toBeInTheDocument();
+  expect(screen.getByText("Conectado")).toBeInTheDocument();
+  expect(screen.queryByText("Todo está listo.")).not.toBeInTheDocument();
+  expect(button("Revisar otra vez")).toBeDisabled();
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(button("Revisar otra vez")).toBeEnabled());
+});
+
+test("looking again starts without the results of before", async () => {
+  let times = 0;
+  await open(
+    {},
+    { checkSystem: () => (times++ === 0 ? report([obsItem, cameraItem]) : report([], { kind: "checking", label: "OBS" })) },
+  );
+  await fireEvent.click(button("Revisar sistema"));
+  await screen.findByText("Hay 1 cosa por resolver.");
+  await fireEvent.click(button("Revisar otra vez"));
+  expect(await screen.findByText("Revisando: OBS…")).toBeInTheDocument();
+  expect(screen.queryByText("Conectado")).not.toBeInTheDocument();
+  expect(screen.queryByText("Cámara virtual de OBS")).not.toBeInTheDocument();
+});
+
+test("opening the window again shows the check that is still going on", async () => {
+  const calls = await open({}, { checkSystem: () => report([obsItem], { kind: "checking", label: "Pantallas" }) });
+  await fireEvent.click(button("Revisar sistema"));
+  await screen.findByText("Conectado");
+  await fireEvent.click(button("Cerrar"));
+  await fireEvent.click(button("Revisar sistema"));
+  expect(await screen.findByText("Revisando: Pantallas…")).toBeInTheDocument();
+  expect(calls.calls.map((call) => call.command)).toEqual(["checkSystem"]);
+});
+
+test("nothing is checked while an action runs", async () => {
+  await open({ trial: true, canCheck: false });
+  expect(button("Revisar sistema")).toBeDisabled();
+  await fireEvent.click(screen.getByText(/Probar Zoom/));
+  expect(button("Leer participantes")).toBeDisabled();
 });
 
 const realObs: Partial<Snapshot> = {
@@ -333,11 +413,11 @@ test("assignments explain why they are not available", async () => {
 
 test("the system check never marks as ready what it cannot see", async () => {
   await open(realObs, {
-    checkSystem: () => [
+    checkSystem: () => report([
       { label: "OBS", source: "real", status: "ok", detail: "Conectado" },
       { label: "Reunión de Zoom", source: "byHand", status: "byHand", detail: "Mira en Zoom." },
       { label: "Ventana de prueba", source: "simulated", status: "ok", detail: "En las teles" },
-    ],
+    ]),
   });
   await fireEvent.click(button("Revisar sistema"));
   expect(await screen.findByLabelText("Revísalo tú")).toBeInTheDocument();
@@ -736,7 +816,7 @@ test("the system check can open the projector, and then looks again", async () =
   const calls = await open(
     {},
     {
-      checkSystem: () => [
+      checkSystem: () => report([
         opened
           ? { label: "Proyector de OBS", source: "real", status: "ok", detail: "Abierto en las teles", fix: null }
           : {
@@ -746,7 +826,7 @@ test("the system check can open the projector, and then looks again", async () =
               detail: "No está abierto en las teles.",
               fix: "openProjector",
             },
-      ],
+      ]),
       openProjector: () => {
         opened = true;
         return null;
@@ -764,9 +844,9 @@ test("a projector that cannot be opened says why", async () => {
   await open(
     {},
     {
-      checkSystem: () => [
+      checkSystem: () => report([
         { label: "Proyector de OBS", source: "real", status: "problem", detail: "No está abierto.", fix: "openProjector" },
-      ],
+      ]),
       openProjector: () => Promise.reject("OBS no ve ninguna pantalla en el lugar de las teles."),
     },
   );

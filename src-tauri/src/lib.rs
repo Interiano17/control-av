@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
 use config::Config;
-use events::{ShortcutRejected, SnapshotChanged};
+use events::{ShortcutRejected, SnapshotChanged, SystemCheckChanged};
 use machine::runner::{Closing, Engine};
 use platform::mock::MockSystem;
 use updater::GithubUpdater;
@@ -54,7 +54,7 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::get_simulator,
             commands::change_simulator,
         ])
-        .events(collect_events![SnapshotChanged, ShortcutRejected])
+        .events(collect_events![SnapshotChanged, SystemCheckChanged, ShortcutRejected])
         .disable_serde_phases()
         .mocks()
 }
