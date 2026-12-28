@@ -91,6 +91,19 @@ fn read(config: &ShortcutConfig) -> (Vec<Key>, Vec<String>) {
     (keys, problems)
 }
 
+/// Replaces the keys in use. If the old ones could not be released, the new ones are tried anyway.
+fn replace_all(
+    config: &ShortcutConfig,
+    release: impl FnOnce() -> bool,
+    register: impl FnMut(&Key) -> bool,
+) -> Vec<String> {
+    let kept = (!release()).then(|| {
+        "No se pudieron soltar las teclas anteriores, y pueden seguir funcionando. Cierra la app y vuelve a abrirla."
+            .to_string()
+    });
+    kept.into_iter().chain(register_all(config, register)).collect()
+}
+
 /// Registers each key on its own, so one that fails does not stop the others.
 fn register_all(config: &ShortcutConfig, mut register: impl FnMut(&Key) -> bool) -> Vec<String> {
     let (keys, mut problems) = read(config);
@@ -113,6 +126,14 @@ pub struct GlobalShortcuts {
 impl GlobalShortcuts {
     pub fn new(app: AppHandle) -> Self {
         Self { app }
+    }
+
+    fn release(&self) -> bool {
+        let released = self.app.global_shortcut().unregister_all();
+        if let Err(error) = &released {
+            log_file::detail(&format!("shortcuts: {error}"));
+        }
+        released.is_ok()
     }
 
     fn register(&self, key: &Key) -> bool {
@@ -151,10 +172,7 @@ impl Shortcuts for GlobalShortcuts {
     }
 
     fn apply(&self, config: &ShortcutConfig) -> Vec<String> {
-        if let Err(error) = self.app.global_shortcut().unregister_all() {
-            log_file::detail(&format!("shortcuts: {error}"));
-        }
-        register_all(config, |key| self.register(key))
+        replace_all(config, || self.release(), |key| self.register(key))
     }
 }
 
@@ -224,6 +242,27 @@ mod tests {
         for text in ["F24", "Shift+F1", "Ctrl+A", "ctrl+alt+1", "Alt+Enter"] {
             assert!(read(&keys(text, "", "", "")).1.is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn old_keys_that_were_not_released_are_a_problem_too() {
+        let config = ShortcutConfig::default();
+        assert!(replace_all(&config, || true, |_| true).is_empty());
+        let mut tried = vec![];
+        let problems = replace_all(
+            &config,
+            || false,
+            |key| {
+                tried.push(key.text.clone());
+                key.text != "F2"
+            },
+        );
+        assert_eq!(tried, ["F1", "F2", "F3", "F4"], "the new ones are tried anyway");
+        assert_eq!(problems.len(), 2);
+        assert_eq!(
+            problems[0],
+            "No se pudieron soltar las teclas anteriores, y pueden seguir funcionando. Cierra la app y vuelve a abrirla."
+        );
     }
 
     #[test]

@@ -306,7 +306,8 @@ pub trait Updater: Send + Sync {
 pub trait Shortcuts: Send + Sync {
     /// Says what is wrong with keys that must not be saved.
     fn check(&self, config: &ShortcutConfig) -> std::result::Result<(), String>;
-    /// Replaces the keys in use. Returns a message for each one that does not work; the rest do.
+    /// Replaces the keys in use. Returns a message for each one that does not work, and another one if the
+    /// old ones could not be released; the rest work.
     fn apply(&self, config: &ShortcutConfig) -> Vec<String>;
 }
 

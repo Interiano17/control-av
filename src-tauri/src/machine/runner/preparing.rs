@@ -223,6 +223,7 @@ impl Engine {
             // Without a reading, what was known stays. After the second one the assignment cannot start.
             if let Some(list) = list {
                 inner.slots = slots_for(&names, &inner.chosen, &list);
+                known_people::lock(&self.people).link(&inner.slots);
                 inner.people = list;
                 inner.people_failures = 0;
             } else {

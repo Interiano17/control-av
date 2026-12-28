@@ -31,8 +31,9 @@ struct Address {
 #[derive(Default)]
 struct Connection {
     client: Option<(Address, Arc<Client>)>,
-    /// Settings OBS already refused. Trying again would only fill OBS with warnings.
-    rejected: Option<Address>,
+    /// Why the last attempt with these settings failed. After a refused password, trying again would only
+    /// fill OBS with warnings.
+    failed: Option<(Address, PlatformError)>,
 }
 
 #[derive(Default)]
@@ -149,7 +150,11 @@ impl ObsWebSocket {
         if connection.client.as_ref().is_some_and(|(_, client)| client.events().is_err()) {
             connection.client = None;
         }
-        connection.client.as_ref().map(|(_, client)| client.clone()).ok_or(PlatformError::ObsDisconnected)
+        match (&connection.client, &connection.failed) {
+            (Some((_, client)), _) => Ok(client.clone()),
+            (None, Some((_, error))) => Err(error.clone()),
+            (None, None) => Err(PlatformError::ObsDisconnected),
+        }
     }
 
     fn connected_to(&self, address: &Address) -> bool {
@@ -196,24 +201,26 @@ impl Obs for ObsWebSocket {
         if self.connected_to(&address) {
             return Ok(());
         }
-        // With other settings, the old connection must not keep answering.
-        *self.connection() = Connection::default();
+        {
+            // With other settings, the old connection must not keep answering.
+            let mut connection = self.connection();
+            connection.client = None;
+            connection.failed.take_if(|(failed, _)| *failed != address);
+        }
         match address.open().await {
             Ok(client) => {
-                self.connection().client = Some((address, Arc::new(client)));
+                *self.connection() = Connection { client: Some((address, Arc::new(client))), failed: None };
                 Ok(())
             }
             Err(error) => {
-                if error == PlatformError::ObsPassword {
-                    self.connection().rejected = Some(address);
-                }
+                self.connection().failed = Some((address, error.clone()));
                 Err(error)
             }
         }
     }
 
     async fn reconnect(&self, config: &ObsConfig) -> Result<()> {
-        if self.connection().rejected.as_ref() == Some(&Address::from(config)) {
+        if self.connection().failed == Some((config.into(), PlatformError::ObsPassword)) {
             return Err(PlatformError::ObsPassword);
         }
         self.connect(config).await

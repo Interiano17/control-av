@@ -289,6 +289,7 @@ async fn a_rejected_password_is_not_tried_over_and_over() {
     let obs = ObsWebSocket::default();
     for _ in 0..3 {
         assert_eq!(obs.reconnect(&config).await, Err(PlatformError::ObsPassword));
+        assert_eq!(obs.current_scene().await, Err(PlatformError::ObsPassword), "the light says why");
     }
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
     // "Revisar sistema" does insist, and so do new settings.

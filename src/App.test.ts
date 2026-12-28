@@ -21,9 +21,15 @@ const base: Snapshot = {
   canCheck: true,
   slots: [],
   savedAssignments: [],
-  health: { obs: true, zoom: true, jw: true, displays: false },
+  health: {
+    obs: { kind: "ok" },
+    zoom: { kind: "ok" },
+    jw: { kind: "ok" },
+    displays: { kind: "problem", reason: "Hay 3 y deberían ser 4." },
+  },
   log: [],
   warning: null,
+  automaticProblem: null,
   update: null,
   zoomTitleProblem: null,
   jwTitleProblem: null,
@@ -370,7 +376,7 @@ test("nothing is checked while an action runs", async () => {
 
 const realObs: Partial<Snapshot> = {
   sources: { obs: "real", displays: "simulated", windows: "simulated", zoom: "byHand" },
-  health: { obs: true, zoom: null, jw: true, displays: true },
+  health: { obs: { kind: "ok" }, zoom: { kind: "byHand" }, jw: { kind: "ok" }, displays: { kind: "ok" } },
 };
 
 test("real and simulated parts are told apart", async () => {
@@ -382,6 +388,80 @@ test("real and simulated parts are told apart", async () => {
   expect(lights[1]).toHaveTextContent("a mano");
   expect(lights[1]).not.toHaveTextContent(/listo|problema/);
   expect(lights[2]).toHaveTextContent("simulado");
+  expect(within(screen.getByRole("list", { name: "Conexiones" })).queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("a red light says why when it is pressed, and closes when it is solved", async () => {
+  await open();
+  const light = () => within(screen.getByRole("list", { name: "Conexiones" })).queryByRole("button");
+  expect(light()).toHaveAccessibleName(/Pantallas.*con problema/);
+  expect(light()).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText(/Hay 3 y deberían ser 4/)).not.toBeInTheDocument();
+  await fireEvent.click(light()!);
+  expect(screen.getByText(/Hay 3 y deberían ser 4/)).toBeInTheDocument();
+  expect(light()).toHaveAttribute("aria-expanded", "true");
+  await fireEvent.click(light()!);
+  expect(screen.queryByText(/Hay 3 y deberían ser 4/)).not.toBeInTheDocument();
+
+  await fireEvent.click(light()!);
+  await events.snapshotChanged.emit({ ...base, health: { ...base.health, displays: { kind: "ok" } } });
+  await waitFor(() => expect(light()).not.toBeInTheDocument());
+  expect(screen.queryByText(/Hay 3 y deberían ser 4/)).not.toBeInTheDocument();
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(light()).toHaveAttribute("aria-expanded", "false"));
+});
+
+test("a bug in the automatic check is shown until it works again", async () => {
+  await open({ automaticProblem: "La revisión automática falló." });
+  expect(screen.getByRole("alert")).toHaveTextContent("La revisión automática falló.");
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+test("a system check that breaks does not look like it goes on", async () => {
+  await open(
+    {},
+    {
+      checkSystem: async () => {
+        await report([obsItem], { kind: "checking", label: "Pantallas" });
+        return Promise.reject("Ocurrió un error inesperado en la app.");
+      },
+    },
+  );
+  await fireEvent.click(button("Revisar sistema"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Ocurrió un error inesperado");
+  expect(screen.queryByText(/Revisando/)).not.toBeInTheDocument();
+  expect(button("Revisar otra vez")).toBeEnabled();
+});
+
+/** The clipboard of the browser, which these tests do not have. */
+function clipboard(writeText: (text: string) => Promise<void>) {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+}
+
+test("the report is shown before it is copied", async () => {
+  const copied: string[] = [];
+  clipboard(async (text) => void copied.push(text));
+  await open({}, { getReport: () => "Informe de Control AV\nPersona 1" });
+  await fireEvent.click(button("Copiar informe"));
+  const box = await screen.findByLabelText("Texto del informe");
+  expect(box).toHaveValue("Informe de Control AV\nPersona 1");
+  expect(screen.getByText("Los nombres que la app conoce se cambiaron. Revisa el texto antes de enviarlo.")).toBeInTheDocument();
+  expect(copied).toEqual([]);
+  await fireEvent.click(button("Copiar"));
+  expect(await screen.findByText("Copiado.")).toBeInTheDocument();
+  expect(copied).toEqual(["Informe de Control AV\nPersona 1"]);
+});
+
+test("a report that cannot be copied stays selected", async () => {
+  clipboard(() => Promise.reject(new Error("not allowed")));
+  await open({}, { getReport: () => "Informe" });
+  await fireEvent.click(button("Copiar informe"));
+  const box = await screen.findByLabelText<HTMLTextAreaElement>("Texto del informe");
+  await fireEvent.click(button("Copiar"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("pulsa Ctrl+C");
+  expect([box.selectionStart, box.selectionEnd]).toEqual([0, "Informe".length]);
+  expect(screen.queryByText("Copiado.")).not.toBeInTheDocument();
 });
 
 test("the trial app warns that it controls the real windows", async () => {
@@ -490,7 +570,7 @@ const openWindows: WindowInfo[] = [
   { pattern: { title: "Reloj", process: "timer", className: "" }, display: 1, minimized: false, alwaysOnTop: false },
 ];
 
-async function openSettings(snapshot: Partial<Snapshot> = {}) {
+async function openSettings(snapshot: Partial<Snapshot> = {}, handlers: Partial<MockCommandHandlers> = {}) {
   const calls = await open(
     snapshot,
     {
@@ -500,6 +580,7 @@ async function openSettings(snapshot: Partial<Snapshot> = {}) {
       listDisplays: () => screens,
       listWindows: () => openWindows,
       saveConfig: () => null,
+      ...handlers,
     },
   );
   await fireEvent.click(button("Configuración"));
@@ -870,4 +951,33 @@ test("the sources of the projector are chosen from its scene", async () => {
   expect(obs.sources).toEqual({ jwLibrary: "JW Library", speaker: "Zoom 2", assignment: "" });
   expect(obs.imageScene).toBe("Cámara");
   expect(windows.obsProjector).toEqual({ title: "Proyector", process: "obs64", className: "" });
+});
+
+test("settings say why the lists of OBS are empty, without losing what was chosen", async () => {
+  const closed = () => Promise.reject("No hay conexión con OBS.");
+  const calls = await openSettings({}, { listScenes: closed, listSceneSources: closed });
+  expect(await screen.findByRole("alert")).toHaveTextContent("No se pudieron leer las escenas de OBS. No hay conexión con OBS.");
+  const scene = screen.getByLabelText(/Escena del proyector/);
+  expect(scene).toHaveValue("Teles");
+  await fireEvent.click(button("Guardar"));
+  expect(savedConfig(calls)).toEqual(config);
+});
+
+test("settings say why the sources of a scene cannot be read", async () => {
+  await openSettings(
+    {},
+    { listSceneSources: ({ scene }) => (scene === "Teles" ? ["JW Library"] : Promise.reject("No existe esa escena.")) },
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await fireEvent.input(screen.getByLabelText(/Escena del proyector/), { target: { value: "Otra" } });
+  await fireEvent.change(screen.getByLabelText(/Escena del proyector/));
+  expect(await screen.findByRole("alert")).toHaveTextContent("No existe esa escena.");
+  expect(document.querySelectorAll("#scenes option")).toHaveLength(2);
+});
+
+test("the Zoom window of the assignments says that it must be the one of the source of OBS", async () => {
+  await openSettings();
+  const field = screen.getByLabelText("Ventana de Zoom que usa la fuente de las asignaciones");
+  expect(field).toHaveValue("main");
+  expect(field).toHaveAccessibleDescription(/Debe coincidir con la fuente de OBS/);
 });

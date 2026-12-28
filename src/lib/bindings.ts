@@ -16,6 +16,8 @@ export const commands = {
 	removeAssignment: (names: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_assignment", { names }, options),
 	/** The results arrive with `SystemCheckChanged`, one by one. */
 	checkSystem: (options?: InvokeOptions) => __TAURI_INVOKE<null>("check_system", undefined, options),
+	/** "Copiar informe", without the names of the people the app knows. */
+	getReport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_report", undefined, options),
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
@@ -193,12 +195,16 @@ export type FaultKind =
 
 /**  Lights in the top bar. */
 export type Health = {
-	obs: boolean,
-	/**  `None` when the app does not control Zoom and cannot know. */
-	zoom?: boolean | null,
-	jw: boolean,
-	displays: boolean,
+	obs: Light,
+	zoom: Light,
+	jw: Light,
+	displays: Light,
 };
+
+/**  One light in the top bar. */
+export type Light = { kind: "ok" } | { kind: "problem"; reason: string } | 
+/**  The app cannot know. The volunteer has to look. */
+{ kind: "byHand" };
 
 export type LogEntry = {
 	id: number,
@@ -350,6 +356,8 @@ export type Snapshot = {
 	/**  Newest first. */
 	log: LogEntry[],
 	warning?: string | null,
+	/**  What the app does by itself failed because of a bug. Gone when it works again. */
+	automaticProblem?: string | null,
 	/**  Why the second Zoom window does not have its title. Gone as soon as it is solved. */
 	zoomTitleProblem?: string | null,
 	/**  The same for the window of JW Library for the TVs. */
@@ -583,6 +591,7 @@ export type MockCommandHandlers = {
     saveAssignment: (args: { names: string[] }) => null | Promise<null>,
     removeAssignment: (args: { names: string[] }) => null | Promise<null>,
     checkSystem: () => null | Promise<null>,
+    getReport: () => string | Promise<string>,
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
     listScenes: () => string[] | Promise<string[]>,
@@ -691,6 +700,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "save_assignment": calls.push({ command: "saveAssignment", args }); return mockCommandHandler(mockHandlers.saveAssignment, "save_assignment", args);
             case "remove_assignment": calls.push({ command: "removeAssignment", args }); return mockCommandHandler(mockHandlers.removeAssignment, "remove_assignment", args);
             case "check_system": calls.push({ command: "checkSystem", args }); return mockCommandHandler(mockHandlers.checkSystem, "check_system", args);
+            case "get_report": calls.push({ command: "getReport", args }); return mockCommandHandler(mockHandlers.getReport, "get_report", args);
             case "get_config": calls.push({ command: "getConfig", args }); return mockCommandHandler(mockHandlers.getConfig, "get_config", args);
             case "save_config": calls.push({ command: "saveConfig", args }); return mockCommandHandler(mockHandlers.saveConfig, "save_config", args);
             case "list_scenes": calls.push({ command: "listScenes", args }); return mockCommandHandler(mockHandlers.listScenes, "list_scenes", args);

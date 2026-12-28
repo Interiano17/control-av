@@ -55,6 +55,10 @@
       <div class="notice" role="status">{snapshot.warning}</div>
     {/if}
 
+    {#if snapshot?.automaticProblem}
+      <div class="notice bad" role="alert">{snapshot.automaticProblem}</div>
+    {/if}
+
     {#if snapshot?.zoomTitleProblem}
       <div class="notice bad" role="alert">
         No se pudo poner el título a la segunda ventana de Zoom. {snapshot.zoomTitleProblem}

@@ -59,7 +59,13 @@ class AppStore {
   /** The results of the last one go away. The new ones arrive as events, one by one. */
   async checkSystem() {
     this.check = null;
-    await commands.checkSystem();
+    try {
+      await commands.checkSystem();
+    } catch (error) {
+      // What it found before failing would look like it is still going on.
+      this.check = null;
+      throw error;
+    }
   }
 
   async simulate(change: SimulatorChange) {

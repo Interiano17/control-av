@@ -37,13 +37,30 @@ impl Engine {
         }
     }
 
-    /// Reports each result as soon as it is there. `Err` means that it did not start.
+    /// Reports each result as soon as it is there. `Err` means that it did not start, or that there is a bug in it.
     pub async fn check_system(&self, report: impl Fn(&SystemCheck) + Send + Sync) -> Result<(), String> {
         let mut interrupted = std::pin::pin!(self.interrupt.notified());
         interrupted.as_mut().enable();
         let turn = self.start_looking()?;
         let start = Instant::now();
-        let mut progress = Progress::new("Títulos de las ventanas", &report);
+        let done = caught(self.look_at_everything(interrupted, &report)).await.ok_or(UNEXPECTED)?;
+        drop(turn);
+        if done {
+            self.note_time("Revisar sistema", start, true);
+            self.refresh().await;
+        } else {
+            self.log_file.write(Kind::Note, "«Revisar sistema» se detuvo porque empezó una acción");
+        }
+        Ok(())
+    }
+
+    /// `false` if an action stopped it.
+    async fn look_at_everything(
+        &self,
+        interrupted: impl Future<Output = ()>,
+        report: &(dyn Fn(&SystemCheck) + Send + Sync),
+    ) -> bool {
+        let mut progress = Progress::new("Títulos de las ventanas", report);
         // If the app has just opened, the windows may still have their old title. It is not cut halfway, so a
         // title that was changed is always noted.
         self.name_windows().await;
@@ -54,13 +71,7 @@ impl Engine {
             () = checks::check_system(&self.platform, &config, &mut progress) => true,
         };
         progress.enter(if done { CheckStage::Done } else { CheckStage::Stopped });
-        drop(turn);
-        if done {
-            self.note_time("Revisar sistema", start, true);
-            self.refresh().await;
-        } else {
-            self.log_file.write(Kind::Note, "«Revisar sistema» se detuvo porque empezó una acción");
-        }
-        Ok(())
+        self.inner().last_check = Some((chrono::Local::now(), progress.check));
+        done
     }
 }

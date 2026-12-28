@@ -56,6 +56,8 @@ Abre **Configuración**:
 - [ ] **Pantallas:** la laptop es la pantalla de la app y del equipo AV, y el monitor externo es la de las teles. Escribe que debe haber **2** pantallas.
 - [ ] **Timer:** marca **"Este equipo no tiene timer"**.
 - [ ] **OBS:** escribe la dirección, el puerto y la contraseña, y guarda. Vuelve a entrar y elige las tres escenas y las tres fuentes de la escena del proyector: la de JW Library, la del discursante y la de la asignación.
+- [ ] **OBS cerrado:** cierra OBS y entra otra vez en Configuración. Junto a las escenas dice en rojo por qué no se pudieron leer, y lo que ya habías elegido sigue ahí, también después de guardar. Vuelve a abrir OBS.
+- [ ] **Ventana de Zoom que usa la fuente de las asignaciones:** elige la misma ventana que captura la fuente de la asignación en OBS.
 - [ ] **Ventanas:** elige de la lista la ventana principal de Zoom, la segunda ventana, el panel de participantes y la ventana multimedia de JW Library.
   - En la multimedia de JW Library sirve cualquiera de sus dos ventanas, porque son iguales. El título que le pone la app es "JW Library - Teles".
   - En el panel no importa el número del título ("Participantes (3)"): la app lo quita al guardar.
@@ -85,7 +87,7 @@ Con OBS, Zoom (en la reunión) y JW Library abiertos, pulsa **Revisar sistema**.
 - [ ] El ratón no se mueve.
 - [ ] Los resultados aparecen **uno por uno**, y arriba dice qué está revisando. "Todo está listo" sale solo al final.
 - [ ] **Cámara virtual apagada:** en OBS pulsa "Detener cámara virtual" y revisa otra vez. Sale en rojo y dice cómo encenderla. La app no la enciende. Vuelve a iniciarla.
-- [ ] **Interrumpir la revisión:** púlsala otra vez y, cuando diga "Menú de Zoom", pulsa una tecla rápida o un botón que haga algo (por ejemplo **Poner discursante**, y luego regresa). La acción empieza y **no queda abierto ningún menú** en Zoom. La ventana conserva lo que ya había revisado y dice que se detuvo porque empezó una acción.
+- [ ] **Interrumpir la revisión:** con la ventana de la revisión abierta solo funcionan las teclas rápidas. Primero pulsa **Poner discursante en las teles**, luego **Revisar sistema** y, cuando diga "Menú de Zoom", pulsa **F1**. La imagen se muestra y **no queda abierto ningún menú** en Zoom. La ventana conserva lo que ya había revisado y dice que se detuvo porque empezó una acción. Repítelo cuando diga "Panel de participantes", y al final pulsa **Terminar discurso**.
 - [ ] Mientras corre una acción, **Revisar sistema** y **Leer participantes** no se pueden pulsar.
 
 Si algo sale en rojo, anota el texto exacto.
@@ -239,6 +241,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ## 9. Errores, Restaurar y "Ya lo terminé a mano"
 
 - [ ] **OBS cerrado a media sesión:** cierra OBS y pulsa **Poner discursante en las teles**. La app se detiene, dice qué paso falló y muestra lo que falta. El indicador de OBS sale en rojo. Vuelve a abrir OBS: se reconecta solo.
+- [ ] **Por qué está en rojo un indicador:** con OBS cerrado, pulsa el indicador de OBS. La razón sale debajo. Prueba también con el teclado (Tab y la barra espaciadora). Haz lo mismo con Zoom cerrado, y con la ventana multimedia de JW Library cerrada. Los indicadores en verde no se pueden pulsar.
 - [ ] **Terminar a mano:** provoca un fallo, haz a mano lo que la app dice que falta y pulsa **Ya lo terminé a mano**. La app sigue en el estado al que iba.
 - [ ] **Restaurar:** desde un fallo, o en medio de un caso, deja JW Library en las teles, quita los destacados y pone OBS en la escena de la cámara.
 - [ ] **Falta la ventana que se va a mostrar:** la app no cambia nada en las teles, en OBS ni en Zoom, y dice en rojo qué hacer. Al abrir la ventana, espera unos segundos y pulsa otra vez: funciona.
@@ -277,6 +280,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **Tecla ocupada:** si otro programa ya usa una tecla, la app dice que "seguramente la usa otro programa".
 - [ ] **Teclas repetidas o no válidas:** escribe la misma tecla dos veces, o una letra sola, y la app la rechaza.
 - [ ] Dejar una tecla vacía la quita.
+- [ ] Cambia una tecla por otra y guarda: la anterior deja de hacer algo y no sale ningún aviso.
 - [ ] Al cerrar la app, F1 a F4 vuelven a funcionar en los demás programas.
 - [ ] *Para la congregación:* anota si alguna de esas teclas te hace falta en Zoom, JW Library u OBS.
 
@@ -300,7 +304,10 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **12.4** *(pendiente)* **Reunión larga:** deja la reunión y la app abiertas **una hora**, como dura una reunión. Al final, la segunda ventana sigue con su título. En **Lo que ha hecho la app**, anota cuántas veces tuvo que volver a ponérselo: es una sola línea por ventana, con "(N veces)".
 - [ ] **12.5** Al final, el caso 1 y el caso 2 completos una vez más, seguidos, sin Restaurar entre ellos.
 - [ ] **12.6 El archivo de registro.** Abre `%APPDATA%\com.controlav.app.trial\logs`: hay un archivo de texto por día. Tiene todo lo que salió en **Lo que ha hecho la app**, cada renombre por separado y cuánto tardó cada paso.
-- [ ] **12.7 Tiempos para decidir los puntos R4 y R5 del análisis.** Hazlo después de la reunión larga, que además debe tener una asignación preparada un buen rato. En PowerShell:
+- [ ] **12.7 Copiar informe.** Después de una asignación, pulsa **Copiar informe**, junto a **Lo que ha hecho la app**:
+  - Lee el texto completo. Los participantes salen como "Persona 1", "Persona 2"…, y no aparece la contraseña de OBS. Anota cualquier nombre que se haya quedado.
+  - Pulsa **Copiar** y pégalo en el Bloc de notas: está completo, con sus acentos. Si dice que no se pudo copiar, el texto debe quedar seleccionado y Ctrl+C debe funcionar.
+- [ ] **12.8 Tiempos para decidir los puntos R4 y R5 del análisis.** Hazlo después de la reunión larga, que además debe tener una asignación preparada un buen rato. En PowerShell:
 
   ```powershell
   Select-String -Path "$env:APPDATA\com.controlav.app.trial\logs\*.txt" -Pattern "Resumen de"
@@ -332,6 +339,7 @@ La lista de participantes no debe caber en el panel. Zoom no deja hacerlo tan ba
 
 - Los ✅ y ❌ de cada sección, con lo que viste en los ❌.
 - El texto exacto de cualquier mensaje rojo de la app.
+- El texto de **Copiar informe** (punto 12.7), sobre todo si algo falló. Léelo antes de enviarlo.
 - Los archivos de la carpeta `logs` (punto 12.6). Tienen los nombres de los participantes, así que envíalos solo a quien da mantenimiento a la app.
 - Lo que anotaste en los puntos marcados como *pendiente*.
 - Si algo fue confuso o lento para un voluntario, aunque haya funcionado.

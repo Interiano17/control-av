@@ -37,6 +37,7 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::save_assignment,
             commands::remove_assignment,
             commands::check_system,
+            commands::get_report,
             commands::get_config,
             commands::save_config,
             commands::list_scenes,
@@ -69,6 +70,7 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    log_file::note_panics();
     let ipc = ipc();
     tauri::Builder::default()
         // Goes first, so a second copy closes before it reads or changes anything. The trial app has

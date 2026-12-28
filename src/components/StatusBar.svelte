@@ -1,16 +1,28 @@
 <script lang="ts">
-  import type { Snapshot } from "../lib/bindings";
+  import type { Light, Snapshot, Source } from "../lib/bindings";
   import { banner, modeTexts, sourceNotes, stateTitle } from "../lib/texts";
 
   let { snapshot }: { snapshot: Snapshot } = $props();
 
   const build = $derived(banner(snapshot.sources));
   const lights = $derived([
-    { name: "OBS", ok: snapshot.health.obs, source: snapshot.sources.obs },
-    { name: "Zoom", ok: snapshot.health.zoom, source: snapshot.sources.zoom },
-    { name: "JW Library", ok: snapshot.health.jw, source: snapshot.sources.windows },
-    { name: "Pantallas", ok: snapshot.health.displays, source: snapshot.sources.displays },
+    { name: "OBS", light: snapshot.health.obs, source: snapshot.sources.obs },
+    { name: "Zoom", light: snapshot.health.zoom, source: snapshot.sources.zoom },
+    { name: "JW Library", light: snapshot.health.jw, source: snapshot.sources.windows },
+    { name: "Pantallas", light: snapshot.health.displays, source: snapshot.sources.displays },
   ]);
+  const marks = { ok: "✓", problem: "✕", byHand: "–" };
+  /** The light whose reason was asked for. */
+  let asked = $state<string | null>(null);
+  const reason = $derived.by(() => {
+    const light = lights.find(({ name }) => name === asked)?.light;
+    return light?.kind === "problem" ? light.reason : null;
+  });
+
+  // One that is solved does not open by itself if it fails again.
+  $effect(() => {
+    if (reason === null) asked = null;
+  });
 </script>
 
 <header>
@@ -34,15 +46,33 @@
       {/if}
     </div>
     <ul aria-label="Conexiones">
-      {#each lights as light (light.name)}
-        <li class={{ ok: light.ok, unknown: light.ok === null }}>
-          <span class="mark" aria-hidden="true">{light.ok === null ? "–" : light.ok ? "✓" : "✕"}</span>
-          {light.name}
-          {#if sourceNotes[light.source]}<span class="source">{sourceNotes[light.source]}</span>{/if}
-          {#if light.ok !== null}<span class="reader">{light.ok ? "listo" : "con problema"}</span>{/if}
+      {#snippet content(name: string, kind: Light["kind"], source: Source)}
+        <span class="mark" aria-hidden="true">{marks[kind]}</span>
+        {name}
+        {#if sourceNotes[source]}<span class="source">{sourceNotes[source]}</span>{/if}
+        {#if kind !== "byHand"}<span class="reader">{kind === "ok" ? "listo" : "con problema"}</span>{/if}
+      {/snippet}
+      {#each lights as { name, light, source } (name)}
+        <li>
+          {#if light.kind === "problem"}
+            <button
+              class="light"
+              aria-expanded={asked === name}
+              aria-controls="light-reason"
+              onclick={() => (asked = asked === name ? null : name)}
+            >
+              {@render content(name, light.kind, source)}
+              <span class="more" aria-hidden="true">{asked === name ? "▴" : "▾"}</span>
+            </button>
+          {:else}
+            <span class={["light", light.kind]}>{@render content(name, light.kind, source)}</span>
+          {/if}
         </li>
       {/each}
     </ul>
+    <div id="light-reason" class="reason" role="status">
+      {#if reason !== null}<p><strong>{asked}:</strong> {reason}</p>{/if}
+    </div>
   </div>
 </header>
 
@@ -103,23 +133,52 @@
     list-style: none;
   }
 
-  li {
+  .light {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-height: 0;
     padding: 5px 12px 5px 6px;
+    border: 0;
     border-radius: 99px;
     background: #fff;
     color: #b3261e;
     font-weight: 600;
   }
 
-  li.ok {
+  button.light:hover {
+    background: #fdecea;
+  }
+
+  button.light:focus-visible {
+    outline-color: #fff;
+  }
+
+  .light.ok {
     color: #157a3e;
   }
 
-  li.unknown {
+  .light.byHand {
     color: #52606d;
+  }
+
+  .more {
+    font-size: 0.8rem;
+  }
+
+  .reason {
+    flex-basis: 100%;
+  }
+
+  .reason:empty {
+    display: none;
+  }
+
+  .reason p {
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    background: #fff;
+    color: #17212b;
   }
 
   .source {

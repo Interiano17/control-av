@@ -12,6 +12,8 @@
   let scenes = $state.raw<string[]>([]);
   /** Sources of the scene of the projector. */
   let sources = $state.raw<string[]>([]);
+  let sceneProblem = $state<string | null>(null);
+  let sourceProblem = $state<string | null>(null);
   let displays = $state.raw<Display[] | null>(null);
   let displayProblem = $state<string | null>(null);
   let windows = $state.raw<WindowInfo[]>([]);
@@ -75,16 +77,32 @@
     }
   }
 
+  async function readScenes() {
+    sceneProblem = null;
+    try {
+      scenes = await commands.listScenes();
+    } catch (error) {
+      sceneProblem = errorText(error);
+    }
+  }
+
   async function readSources() {
     const scene = config?.obs.projectorScene.trim();
-    sources = scene ? await commands.listSceneSources(scene) : [];
+    sourceProblem = null;
+    try {
+      sources = scene ? await commands.listSceneSources(scene) : [];
+    } catch (error) {
+      // The ones on the list may be of another scene.
+      sources = [];
+      sourceProblem = errorText(error);
+    }
   }
 
   async function load() {
     try {
       config = await commands.getConfig();
       await Promise.all([readDisplays(), readWindows()]);
-      scenes = await commands.listScenes();
+      await readScenes();
       await readSources();
     } catch (error) {
       problem = errorText(error);
@@ -149,6 +167,9 @@
 
       <fieldset>
         <legend>OBS</legend>
+        {#if sceneProblem}
+          <p class="problem" role="alert">No se pudieron leer las escenas de OBS. {sceneProblem}</p>
+        {/if}
         {#if scenes.length === 0}
           <p class="muted">
             Para elegir las escenas de una lista, abre OBS, guarda aquí los datos de conexión y vuelve a entrar.
@@ -171,6 +192,9 @@
           </label>
           <label>Escena de la cámara<input list="scenes" bind:value={config.obs.webcamScene} /></label>
         </div>
+        {#if sourceProblem && sourceProblem !== sceneProblem}
+          <p class="problem hint" role="alert">No se pudieron leer las fuentes de esa escena. {sourceProblem}</p>
+        {/if}
         <p class="muted hint">
           Las fuentes son las de la escena del proyector. La app muestra una y oculta las demás. Si la asignación se ve
           en la segunda ventana de Zoom, su fuente puede ser la misma que la del discursante.
@@ -189,14 +213,18 @@
 
       <fieldset>
         <legend>Zoom</legend>
+        <label>
+          Ventana de Zoom que usa la fuente de las asignaciones
+          <select bind:value={config.zoom.assignmentWindow} aria-describedby="assignment-window-help">
+            <option value="main">Ventana principal</option>
+            <option value="second">Segunda ventana</option>
+          </select>
+        </label>
+        <p id="assignment-window-help" class="muted hint">
+          Debe coincidir con la fuente de OBS, que decide lo que se ve en las teles. La app usa este dato para revisar la
+          ventana correcta.
+        </p>
         <div class="grid">
-          <label>
-            Ventana para las asignaciones
-            <select bind:value={config.zoom.assignmentWindow}>
-              <option value="main">Ventana principal</option>
-              <option value="second">Segunda ventana</option>
-            </select>
-          </label>
           {#each zoomTexts as [key, label] (key)}
             <label>Texto: {label}<input bind:value={config.zoom[key]} /></label>
           {/each}

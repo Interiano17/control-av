@@ -62,6 +62,12 @@ pub async fn check_system(app: AppHandle, engine: EngineState<'_>) -> Result<(),
     engine.check_system(report).await
 }
 
+/// "Copiar informe", without the names of the people the app knows.
+#[tauri::command]
+pub fn get_report(engine: EngineState<'_>) -> String {
+    engine.report()
+}
+
 #[tauri::command]
 pub fn get_config(engine: EngineState<'_>) -> Config {
     engine.config()
@@ -74,12 +80,12 @@ pub async fn save_config(engine: EngineState<'_>, config: Config) -> Result<(), 
 
 #[tauri::command]
 pub async fn list_scenes(engine: EngineState<'_>) -> Result<Vec<String>, String> {
-    Ok(engine.scenes().await)
+    engine.scenes().await
 }
 
 #[tauri::command]
 pub async fn list_scene_sources(engine: EngineState<'_>, scene: String) -> Result<Vec<String>, String> {
-    Ok(engine.scene_sources(&scene).await)
+    engine.scene_sources(&scene).await
 }
 
 /// "Abrir proyector" in "Revisar sistema".

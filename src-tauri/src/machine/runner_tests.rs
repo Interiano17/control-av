@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::checks::{CheckItem, CheckStatus};
+use crate::checks::{CheckItem, CheckStatus, Light};
 use crate::config::ShortcutConfig;
 use crate::platform::mock::{
     display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
@@ -501,7 +501,12 @@ async fn the_system_check_reports_each_problem() {
         ]
     );
     let health = lab.engine.snapshot().health;
-    assert_eq!(health, Health { zoom: Some(false), ..Health::default() });
+    assert!(health.lights().iter().all(|(_, light)| !light.is_ok()), "{health:?}");
+    // Under each light, the reason of that part.
+    let reasons = health.lights().map(|(_, light)| reason(light));
+    assert_eq!(reasons[0], crate::platform::PlatformError::ObsDisconnected.to_string());
+    assert!(reasons[1].contains("reunión") && reasons[2].contains("pantalla de las teles"), "{reasons:?}");
+    assert!(reasons[3].contains("Hay 3 y deberían ser 4"), "{reasons:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -765,25 +770,25 @@ async fn the_system_check_asks_the_volunteer_to_look_at_zoom() {
     let by_hand: Vec<_> =
         items.iter().filter(|item| item.status == CheckStatus::ByHand).map(|item| item.label.as_str()).collect();
     assert_eq!(by_hand, ["Reunión de Zoom", "Nuestra cámara en Zoom"]);
-    assert_eq!(lab.engine.snapshot().health.zoom, None);
+    assert_eq!(lab.engine.snapshot().health.zoom, Light::ByHand);
 }
 
 #[tokio::test(start_paused = true)]
 async fn obs_can_go_away_and_come_back() {
     let lab = Lab::new();
     lab.engine.connect().await;
-    assert!(lab.engine.snapshot().health.obs);
+    assert!(lab.engine.snapshot().health.obs.is_ok());
 
     lab.system.simulate(SimulatorChange::ObsConnected { on: false });
     lab.engine.refresh().await;
     lab.engine.reconnect().await;
     let snapshot = lab.engine.snapshot();
-    assert!(!snapshot.health.obs);
+    assert!(!snapshot.health.obs.is_ok());
     assert_eq!((snapshot.state, snapshot.log[0].level), (AppState::Idle, LogLevel::Error));
 
     lab.system.simulate(SimulatorChange::ObsConnected { on: true });
     lab.engine.reconnect().await;
-    assert!(lab.engine.snapshot().health.obs);
+    assert!(lab.engine.snapshot().health.obs.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -850,6 +855,13 @@ fn renames(lab: &Lab) -> usize {
 
 fn title_problem(lab: &Lab) -> Option<String> {
     lab.engine.snapshot().zoom_title_problem
+}
+
+fn reason(light: &Light) -> String {
+    match light {
+        Light::Problem { reason } => reason.clone(),
+        light => panic!("{light:?}"),
+    }
 }
 
 fn errors(lab: &Lab) -> usize {
@@ -983,14 +995,14 @@ async fn the_jw_window_of_the_tvs_keeps_its_title() {
     lab.system.simulate(SimulatorChange::JwOpen { on: false });
     lab.engine.refresh().await;
     assert_eq!((renames(&lab), jw_problem(&lab)), (0, None));
-    assert!(!lab.engine.snapshot().health.jw, "the main window is not the one for the TVs");
+    assert!(!lab.engine.snapshot().health.jw.is_ok(), "the main window is not the one for the TVs");
     lab.system.simulate(SimulatorChange::JwOpen { on: true });
     lab.system.edit_main_jw(|main| {
         (main.minimized, main.program, main.inner) = (true, String::new(), None);
     });
     lab.engine.refresh().await;
     assert_eq!((renames(&lab), errors(&lab)), (1, 0));
-    assert!(lab.engine.snapshot().health.jw);
+    assert!(lab.engine.snapshot().health.jw.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1020,7 +1032,7 @@ async fn with_any_doubt_no_jw_window_is_renamed_or_raised() {
     lab.engine.refresh().await;
     assert_eq!(renames(&lab), 0);
     assert!(jw_problem(&lab).unwrap().contains("Hay 2 ventanas"));
-    assert!(!lab.engine.snapshot().health.jw);
+    assert!(!lab.engine.snapshot().health.jw.is_ok());
     let items = lab.check_system().await;
     let (status, detail) = lab.check(&items, "Ventana multimedia de JW Library");
     assert!(status == CheckStatus::Problem && detail.contains("mueve la principal"), "{detail}");
@@ -1653,7 +1665,7 @@ async fn reading_zoom_still_leaves_the_spotlights_by_hand() {
         ]
     );
     assert!(items.iter().all(|item| item.status == CheckStatus::Ok), "the assignment source is not needed yet");
-    assert_eq!(lab.engine.snapshot().health.zoom, Some(true));
+    assert_eq!(lab.engine.snapshot().health.zoom, Light::Ok);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2768,7 +2780,7 @@ async fn everything_else_is_checked_while_the_list_moves() {
     let looking = tokio::spawn(async move { engine.refresh().await });
     tokio::time::sleep(Duration::from_secs(1)).await;
     let healthy = lab.engine.snapshot().health;
-    assert!(healthy.obs && healthy.displays);
+    assert!(healthy.obs.is_ok() && healthy.displays.is_ok());
     lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
     lab.system.simulate(SimulatorChange::SecondWindowOpen { on: true });
     lab.system.take_changes();
@@ -2778,7 +2790,7 @@ async fn everything_else_is_checked_while_the_list_moves() {
     lab.system.simulate(SimulatorChange::TvConnected { on: false });
     tokio::time::sleep(Duration::from_secs(4)).await;
     let health = lab.engine.snapshot().health;
-    assert!(!health.obs && !health.displays);
+    assert!(!health.obs.is_ok() && !health.displays.is_ok());
     assert!(!looking.is_finished());
     looking.abort();
 }
@@ -3129,4 +3141,266 @@ async fn an_action_stops_the_reading_of_the_trial_app() {
     assert!(reading.await.unwrap().unwrap_err().contains("La lectura se detuvo"));
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(lab.system.first_row(), row, "and it went no further");
+}
+
+#[tokio::test(start_paused = true)]
+async fn why_a_light_is_red_goes_to_the_file_only_when_it_changes() {
+    let lab = Lab::new();
+    lab.engine.connect().await;
+    lab.system.simulate(SimulatorChange::JwOpen { on: false });
+    for _ in 0..3 {
+        lab.engine.refresh().await;
+    }
+    let reason = reason(&lab.engine.snapshot().health.jw);
+    lab.system.simulate(SimulatorChange::JwOpen { on: true });
+    for _ in 0..3 {
+        lab.engine.refresh().await;
+    }
+    let notes = lines(&written(&lab), "nota");
+    let about_jw: Vec<_> = notes.iter().filter(|note| note.starts_with("Indicador JW Library: ")).collect();
+    let expected = ["listo".into(), format!("con problema. {reason}"), "listo".into()];
+    assert_eq!(
+        about_jw,
+        expected.map(|text: String| format!("Indicador JW Library: {text}")).iter().collect::<Vec<_>>()
+    );
+    let seen = lab.engine.snapshot().log;
+    assert!(seen.iter().all(|entry| !entry.text.contains("Indicador")), "on screen it is under the light");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lists_of_obs_say_why_they_are_empty() {
+    let lab = Lab::new();
+    let scene = Config::simulated().obs.projector_scene;
+    assert!(!lab.engine.scenes().await.unwrap().is_empty());
+    assert!(!lab.engine.scene_sources(&scene).await.unwrap().is_empty());
+
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    let problem = crate::platform::PlatformError::ObsDisconnected.to_string();
+    assert_eq!(lab.engine.scenes().await.unwrap_err(), problem);
+    assert_eq!(lab.engine.scene_sources(&scene).await.unwrap_err(), problem);
+}
+
+/// Parts with a bug that can be turned on and off.
+#[derive(Clone, Default)]
+struct Bug(Arc<std::sync::atomic::AtomicBool>);
+
+impl Bug {
+    fn set(&self, on: bool) {
+        self.0.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn strike(&self) {
+        assert!(!self.0.load(std::sync::atomic::Ordering::Relaxed), "a bug for this test");
+    }
+}
+
+struct BuggyDisplays(Arc<dyn Displays>, Bug);
+
+#[async_trait::async_trait]
+impl Displays for BuggyDisplays {
+    async fn list(&self) -> Answer<Vec<Display>> {
+        self.1.strike();
+        self.0.list().await
+    }
+}
+
+/// Keys that cannot be applied, which is part of connecting.
+struct BuggyShortcuts(Bug);
+
+impl crate::platform::Shortcuts for BuggyShortcuts {
+    fn check(&self, _: &ShortcutConfig) -> Result<(), String> {
+        Ok(())
+    }
+    fn apply(&self, _: &ShortcutConfig) -> Vec<String> {
+        self.0.strike();
+        vec![]
+    }
+}
+
+fn buggy_lab() -> (Lab, Bug) {
+    let bug = Bug::default();
+    let kept = bug.clone();
+    let lab = Lab::with_platform(Config::simulated(), |platform| {
+        let displays = Arc::new(BuggyDisplays(platform.displays.clone(), kept));
+        Platform { displays, ..platform }
+    });
+    (lab, bug)
+}
+
+fn automatic_problem(lab: &Lab) -> Option<String> {
+    lab.engine.snapshot().automatic_problem
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bug_in_the_automatic_check_is_told_once_and_does_not_end_it() {
+    let (lab, bug) = buggy_lab();
+    lab.engine.connect().await;
+    assert_eq!(automatic_problem(&lab), None);
+
+    bug.set(true);
+    for _ in 0..3 {
+        lab.engine.refresh().await;
+    }
+    assert!(automatic_problem(&lab).unwrap().contains("La revisión automática falló"));
+    assert_eq!(errors(&lab), 1, "only the first time");
+    // Nothing stays locked, and the rest works.
+    assert!(lab.engine.naming.try_lock().is_ok() && lab.engine.roster.try_lock().is_ok());
+    assert!(lab.seen.lock().unwrap().last().unwrap().automatic_problem.is_some(), "the screen knows");
+
+    bug.set(false);
+    lab.engine.refresh().await;
+    assert_eq!((automatic_problem(&lab), errors(&lab)), (None, 1));
+    lab.run(Action::PutSpeaker).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bug_while_connecting_does_not_stop_the_look() {
+    let bug = Bug::default();
+    let kept = bug.clone();
+    let lab = Lab::with_platform(Config::simulated(), |platform| Platform {
+        shortcuts: Some(Arc::new(BuggyShortcuts(kept))),
+        ..platform
+    });
+    bug.set(true);
+    lab.engine.connect().await;
+    assert!(automatic_problem(&lab).is_some());
+    assert!(lab.engine.snapshot().health.displays.is_ok(), "the rest was looked at");
+    lab.engine.refresh().await;
+    assert!(automatic_problem(&lab).is_some(), "another thing that ends well does not solve it");
+    bug.set(false);
+    lab.engine.connect().await;
+    assert_eq!(automatic_problem(&lab), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_look_that_an_action_skipped_does_not_clear_the_notice() {
+    let (lab, bug) = buggy_lab();
+    bug.set(true);
+    lab.engine.refresh().await;
+    bug.set(false);
+    let during = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(lab.engine.snapshot().running.is_some());
+        lab.engine.refresh().await;
+        assert!(automatic_problem(&lab).is_some());
+    };
+    tokio::join!(lab.run(Action::PutSpeaker), during);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bug_with_the_state_in_hand_does_not_lock_it() {
+    let lab = Lab::new();
+    let engine = lab.engine.clone();
+    let failed = automatic::caught(async move {
+        let _inner = engine.inner();
+        panic!("a bug for this test");
+    });
+    assert!(failed.await.is_none());
+    lab.engine.refresh().await;
+    lab.run(Action::PutSpeaker).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bug_in_the_system_check_is_explained_and_another_one_can_start() {
+    let (lab, bug) = buggy_lab();
+    bug.set(true);
+    assert!(lab.engine.check_system(|_| {}).await.unwrap_err().contains("error inesperado"));
+    bug.set(false);
+    lab.check_system().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_has_what_is_needed_and_nothing_private() {
+    let mut config = Config::simulated();
+    config.obs.password = "secreta".into();
+    let lab = Lab::with_config(config.clone());
+    lab.engine.connect().await;
+    assert!(lab.engine.report().contains("No se ha hecho desde que se abrió la app"));
+    assert!(lab.engine.report().contains("AVISOS ACTIVOS\nNinguno\n"));
+    lab.engine.save_config(config).await.unwrap();
+    lab.system.simulate(SimulatorChange::JwOpen { on: false });
+    lab.check_system().await;
+    lab.run(Action::PutSpeaker).await;
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    wait_seconds(&lab, 6).await;
+    let report = lab.engine.report();
+    let snapshot = lab.engine.snapshot();
+
+    let about = concat!("App: versión ", env!("CARGO_PKG_VERSION"), ", app simulada");
+    let day = chrono::Local::now().format("%Y-%m-%d ").to_string();
+    for part in [
+        about,
+        &day,
+        "ESTADO\nMostrando discursante\n",
+        "INDICADORES\nOBS (simulado): listo\n",
+        &format!("JW Library (simulado): con problema. {}", reason(&snapshot.health.jw)),
+        &tv_problem(&lab).expect("the projector is closed"),
+        "[problema] Ventana multimedia de JW Library",
+        "[listo] Escenas de OBS",
+        "CARPETA DEL REGISTRO\n",
+    ] {
+        assert!(report.contains(part), "{part}: {report}");
+    }
+    assert!(report.trim_end().ends_with("logs"), "{report}");
+    for entry in &snapshot.log {
+        assert!(report.contains(&entry.text), "{}: {report}", entry.text);
+    }
+    assert!(!report.contains("secreta") && !report.contains("No se ha hecho"), "{report}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_says_that_the_check_was_stopped() {
+    let (lab, _) = checking_lab(Duration::ZERO);
+    let (check, _) = half_checked(&lab).await;
+    lab.run(Action::PutSpeaker).await;
+    check.await.unwrap().unwrap();
+    let report = lab.engine.report();
+    assert!(report.contains("Se detuvo a la mitad porque empezó una acción\n[listo]"), "{report}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_is_named_in_the_report() {
+    let lab = Lab::new();
+    lab.engine.save_assignment(&["Hno. Beltrán".into(), "Noemí".into()]).unwrap();
+    lab.go_to(Mode::AssignmentLive).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    lab.camera("maria", false);
+    wait_seconds(&lab, 6).await;
+    // These names are only in the log.
+    lab.engine.inner().add_log(LogLevel::Info, "Hno. Beltrán y José Ramírez; JOSÉ RAMÍREZ, Noemí");
+    let logged: String = lab.engine.snapshot().log.iter().map(|entry| entry.text.clone()).collect();
+    assert!(logged.contains("José Ramírez") && logged.contains("María Torres"), "{logged}");
+
+    let report = lab.engine.report();
+    let zoom = lab.system.platform().zoom.unwrap();
+    let everybody = zoom.participants(&Config::simulated()).await.unwrap().people;
+    let names: Vec<String> = everybody.into_iter().map(|person| person.name).collect();
+    for name in names.iter().map(String::as_str).chain(["Beltrán", "Noemí", "Ramírez", "Torres"]) {
+        assert!(!report.contains(name), "{name}: {report}");
+    }
+    let line = report.lines().find(|line| line.contains("; ")).unwrap();
+    let numbers: Vec<&str> =
+        line.split("Persona ").skip(1).map(|text| text.split([' ', ';', ',']).next().unwrap()).collect();
+    assert!(numbers.len() == 4 && numbers[1] == numbers[2] && numbers[0] != numbers[1], "{line}");
+    assert_eq!(lab.engine.report().lines().find(|line| line.contains("; ")).unwrap(), line, "always the same");
+
+    // After opening again, who was in the assignment and in the saved list are still known.
+
+    let again = lab.reopen();
+    again.engine.inner().add_log(LogLevel::Info, "Noemí y JOSÉ RAMÍREZ");
+    let report = again.engine.report();
+    assert!(!report.contains("Noemí") && !report.contains("RAMÍREZ"), "{report}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_goes_further_back_than_the_screen() {
+    let lab = Lab::new();
+    for number in 0..LOG_KEPT + 10 {
+        lab.engine.inner().add_log(LogLevel::Info, format!("línea {number}."));
+    }
+    assert_eq!(lab.engine.snapshot().log.len(), LOG_LIMIT);
+    let report = lab.engine.report();
+    assert!(report.contains(" línea 10.\n") && !report.contains(" línea 9.\n"));
+    assert!(report.find(" línea 10.") < report.find(" línea 11."), "oldest first");
+    assert!(report.contains(&format!("Solo las últimas {LOG_KEPT} líneas")));
 }

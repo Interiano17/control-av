@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::checks::Light;
 use crate::log_file::{Kind, LogFile};
 
 /// Between two summaries.
@@ -63,7 +64,7 @@ fn seconds(took: Duration) -> String {
 }
 
 /// Which app this is, with its version.
-fn about(platform: &Platform) -> String {
+pub(super) fn about(platform: &Platform) -> String {
     let kind = match (platform.trial, platform.sources.any_simulated()) {
         (true, false) => "versión de pruebas",
         (true, true) => "versión de pruebas, con partes simuladas",
@@ -81,6 +82,22 @@ pub(super) fn open_log(dir: &Path, platform: &Platform) -> LogFile {
 }
 
 impl Inner {
+    /// Why a light turned red is only in the file: on screen it is under the light.
+    pub(super) fn note_lights(&self, now: &Health) {
+        for ((name, before), (_, light)) in self.health.lights().into_iter().zip(now.lights()) {
+            if before == light {
+                continue;
+            }
+            match light {
+                Light::Ok => self.log_file.write(Kind::Note, &format!("Indicador {name}: listo")),
+                Light::Problem { reason } => {
+                    self.log_file.write(Kind::Note, &format!("Indicador {name}: con problema. {reason}"));
+                }
+                Light::ByHand => {}
+            }
+        }
+    }
+
     pub(super) fn measure_reading(&mut self, reading: &preparing::Reading) {
         self.measures.readings.add(reading.took);
         if reading.ran_out_of_time() {

@@ -54,6 +54,7 @@ type Repeats = HashMap<String, (Instant, u32)>;
 
 #[derive(Clone)]
 pub struct LogFile {
+    folder: PathBuf,
     messages: mpsc::Sender<Message>,
     problem: Arc<Mutex<Option<String>>>,
     repeats: Arc<Mutex<Repeats>>,
@@ -69,7 +70,7 @@ impl LogFile {
         let folder = dir.join(FOLDER);
         let (messages, waiting) = mpsc::channel();
         let problem = Arc::<Mutex<Option<String>>>::default();
-        let mut writer = Writer { folder, today: None, problem: problem.clone() };
+        let mut writer = Writer { folder: folder.clone(), today: None, problem: problem.clone() };
         let started = std::thread::Builder::new().name("log-file".into()).spawn(move || {
             delete_old(&writer.folder, Local::now().date_naive());
             for message in waiting {
@@ -79,7 +80,11 @@ impl LogFile {
         if let Err(error) = started {
             *lock(&problem) = Some(explain(&error));
         }
-        Self { messages, problem, repeats: Arc::default() }
+        Self { folder, messages, problem, repeats: Arc::default() }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     pub fn write(&self, kind: Kind, text: &str) {
@@ -211,6 +216,17 @@ pub fn detail(text: &str) {
     }
 }
 
+/// Where a bug happened goes to the file too. The interface only says that something unexpected failed.
+pub fn note_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(log) = SHARED.get() {
+            log.detail(&format!("error interno: {info}"));
+        }
+        before(info);
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +329,11 @@ mod tests {
         let log = LogFile::open(&dir);
         share(log.clone());
         detail("shortcuts: F1: ya está en uso");
-        assert!(read(&log, &dir, Local::now().date_naive()).contains("[detalle] shortcuts: F1: ya está en uso"));
+        note_panics();
+        let _ = std::thread::spawn(|| panic!("algo que nunca debía pasar")).join();
+        let text = read(&log, &dir, Local::now().date_naive());
+        assert!(text.contains("[detalle] shortcuts: F1: ya está en uso"), "{text}");
+        assert!(text.contains("[detalle] error interno: ") && text.contains("algo que nunca debía pasar"), "{text}");
+        assert!(text.contains("log_file.rs"), "it says where: {text}");
     }
 }

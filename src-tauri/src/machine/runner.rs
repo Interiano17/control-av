@@ -22,25 +22,35 @@ use crate::platform::{Display, Participant, ParticipantList, Platform, Sources, 
 use crate::session::{Session, SessionFile};
 use crate::storage::Loaded;
 
+mod automatic;
 mod checking;
+mod known_people;
 mod preparing;
 mod record;
+mod report;
 mod updates;
 mod watching;
 pub mod window_test;
 pub mod zoom_test;
 
+use automatic::{caught, Routine};
+use known_people::{KnownPeople, NotedZoom};
 use preparing::{slots_for, Roster};
 use record::Measures;
+use report::LastCheck;
 use updates::{PendingUpdate, UpdateOffer, UpdateStage};
 use watching::TvProblem;
 
+/// Lines on screen.
 const LOG_LIMIT: usize = 100;
+/// Lines for the report.
+const LOG_KEPT: usize = 2000;
 const READ_LIMIT: Duration = Duration::from_secs(5);
 /// Between two looks at everything else while the list of Zoom is being read, which may take long.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 /// Failed readings of Zoom in a row that do not let an assignment start. One may be a bad moment.
 const BLIND: u32 = 2;
+const UNEXPECTED: &str = "Ocurrió un error inesperado en la app.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +91,8 @@ pub struct Snapshot {
     /// Newest first.
     pub log: Vec<LogEntry>,
     pub warning: Option<String>,
+    /// What the app does by itself failed because of a bug. Gone when it works again.
+    pub automatic_problem: Option<String>,
     /// Why the second Zoom window does not have its title. Gone as soon as it is solved.
     pub zoom_title_problem: Option<String>,
     /// The same for the window of JW Library for the TVs.
@@ -122,6 +134,9 @@ struct Inner {
     names_lost: bool,
     saved_assignments: Vec<Vec<String>>,
     health: Health,
+    /// What the app does by itself and ended in a bug the last time.
+    broken: Vec<Routine>,
+    last_check: Option<LastCheck>,
     log: VecDeque<LogEntry>,
     next_log_id: u32,
     /// The line of each window that was renamed, and how many times it was.
@@ -203,6 +218,7 @@ pub struct Engine {
     assignments: AssignmentsFile,
     session_file: SessionFile,
     log_file: LogFile,
+    people: Arc<Mutex<KnownPeople>>,
     tested: window_test::Moved,
     /// Held while the second Zoom window gets its title.
     naming: tokio::sync::Mutex<()>,
@@ -277,7 +293,7 @@ impl Inner {
         self.next_log_id += 1;
         let time = chrono::Local::now().format("%H:%M:%S").to_string();
         self.log.push_front(LogEntry { id: self.next_log_id, time, text, level });
-        self.log.truncate(LOG_LIMIT);
+        self.log.truncate(LOG_KEPT);
     }
 
     /// Zoom may take the title away again and again. On screen it is one line for each window, so it does
@@ -326,6 +342,14 @@ impl Engine {
             }
             Loaded::Damaged => (AppState::Interrupted { session: None }, Mode::Idle, vec![]),
         };
+        let people = Arc::<Mutex<KnownPeople>>::default();
+        {
+            let mut known = known_people::lock(&people);
+            live.iter().for_each(|person| known.see(person));
+            saved_assignments.iter().for_each(|names| known.typed(names));
+        }
+        let noted = |zoom| Arc::new(NotedZoom { zoom, people: people.clone() }) as _;
+        let platform = Platform { zoom: platform.zoom.clone().map(noted), ..platform };
         // Zoom may be read and still be done by hand, as in the trial app before it can spotlight.
         let zoom_by_hand = platform.zoom_use() != ZoomUse::Controls;
         let engine = Self {
@@ -334,6 +358,7 @@ impl Engine {
             assignments,
             session_file,
             log_file: log_file.clone(),
+            people,
             tested: Arc::default(),
             naming: tokio::sync::Mutex::default(),
             roster: tokio::sync::Mutex::default(),
@@ -354,6 +379,8 @@ impl Engine {
                 during,
                 saved_assignments,
                 health: Health::default(),
+                broken: vec![],
+                last_check: None,
                 log: VecDeque::new(),
                 next_log_id: 0,
                 renames: HashMap::new(),
@@ -407,9 +434,10 @@ impl Engine {
             can_check: !inner.busy(),
             slots: inner.slots.clone(),
             saved_assignments: inner.saved_assignments.clone(),
-            health: inner.health,
-            log: inner.log.iter().cloned().collect(),
+            health: inner.health.clone(),
+            log: inner.log.iter().take(LOG_LIMIT).cloned().collect(),
             warning: inner.warnings.text(),
+            automatic_problem: inner.automatic_problem(),
             zoom_title_problem: inner.zoom_title_problem.clone(),
             jw_title_problem: inner.jw_title_problem.clone(),
             tv_problem: inner.tv_problem.clone(),
@@ -442,6 +470,7 @@ impl Engine {
 
     pub async fn prepare(&self, names: &[String]) -> Result<(), String> {
         let names = clean_names(names)?;
+        known_people::lock(&self.people).typed(&names);
         self.run_with(Action::PrepareAssignment, |inner| {
             inner.chosen = vec![None; names.len()];
             inner.slots = names.iter().map(|name| Slot::searching(name)).collect();
@@ -623,6 +652,7 @@ impl Engine {
             }
             inner.people_due = None;
             inner.slots = slots_for(&inner.names, &inner.chosen, &inner.people);
+            known_people::lock(&self.people).link(&inner.slots);
         }
         self.emit();
         Ok(())
@@ -634,16 +664,19 @@ impl Engine {
         if self.inner().running.is_some() {
             return;
         }
-        self.look_around().await;
-        // In a big meeting it may take long, and the rest cannot wait for it. A look that already started
-        // is not cut, so a title that was changed is always noted.
-        let done = tokio::sync::Notify::new();
-        let people = async {
-            self.refresh_people().await;
-            done.notify_one();
-        };
-        tokio::join!(people, self.keep_looking_around(&done));
-        self.refresh_update().await;
+        self.automatic(Routine::Look, async {
+            self.look_around().await;
+            // In a big meeting it may take long, and the rest cannot wait for it. A look that already started
+            // is not cut, so a title that was changed is always noted.
+            let done = tokio::sync::Notify::new();
+            let people = async {
+                self.refresh_people().await;
+                done.notify_one();
+            };
+            tokio::join!(people, self.keep_looking_around(&done));
+            self.refresh_update().await;
+        })
+        .await;
     }
 
     async fn refresh_people(&self) {
@@ -671,11 +704,12 @@ impl Engine {
         let changed = {
             let mut inner = self.inner();
             let changed = inner.health != health;
-            match (inner.health.obs, health.obs) {
+            match (inner.health.obs.is_ok(), health.obs.is_ok()) {
                 (false, true) => inner.add_log(LogLevel::Info, "OBS conectado"),
                 (true, false) => inner.add_log(LogLevel::Error, "Se perdió la conexión con OBS"),
                 _ => {}
             }
+            inner.note_lights(&health);
             inner.health = health;
             changed
         };
@@ -740,12 +774,17 @@ impl Engine {
     pub async fn reconnect(&self) {
         let config = {
             let inner = self.inner();
-            if inner.busy() || inner.health.obs {
+            if inner.busy() || inner.health.obs.is_ok() {
                 return;
             }
             inner.config.clone()
         };
-        if within(READ_LIMIT, self.platform.obs.reconnect(&config.obs)).await.is_ok() {
+        let mut connected = false;
+        self.automatic(Routine::Reconnect, async {
+            connected = within(READ_LIMIT, self.platform.obs.reconnect(&config.obs)).await.is_ok();
+        })
+        .await;
+        if connected {
             self.refresh().await;
         }
     }
@@ -753,8 +792,11 @@ impl Engine {
     /// Connects and takes the shortcuts when the app opens or the settings change.
     pub async fn connect(&self) {
         let config = self.config();
-        self.apply_shortcuts(&config);
-        let _ = within(READ_LIMIT, self.platform.obs.connect(&config.obs)).await;
+        self.automatic(Routine::Reconnect, async {
+            self.apply_shortcuts(&config);
+            let _ = within(READ_LIMIT, self.platform.obs.connect(&config.obs)).await;
+        })
+        .await;
         self.refresh().await;
     }
 
@@ -774,17 +816,18 @@ impl Engine {
         self.emit();
     }
 
-    pub async fn scenes(&self) -> Vec<String> {
-        within(READ_LIMIT, self.platform.obs.scenes()).await.unwrap_or_default()
+    pub async fn scenes(&self) -> Result<Vec<String>, String> {
+        within(READ_LIMIT, self.platform.obs.scenes()).await.map_err(|error| error.to_string())
     }
 
     /// Sources of a scene, to choose the ones of the projector in Settings.
-    pub async fn scene_sources(&self, scene: &str) -> Vec<String> {
-        let mut sources = within(READ_LIMIT, self.platform.obs.sources(scene)).await.unwrap_or_default();
+    pub async fn scene_sources(&self, scene: &str) -> Result<Vec<String>, String> {
+        let sources = within(READ_LIMIT, self.platform.obs.sources(scene)).await;
+        let mut sources = sources.map_err(|error| error.to_string())?;
         // A source may be twice in a scene, and the list shows each name once.
         let mut seen = std::collections::HashSet::new();
         sources.retain(|source| seen.insert(source.clone()));
-        sources
+        Ok(sources)
     }
 
     fn context(&self, config: Config) -> Context {
@@ -952,12 +995,14 @@ impl Engine {
     }
 
     pub fn save_assignment(&self, names: &[String]) -> Result<(), String> {
+        known_people::lock(&self.people).typed(names);
         let changed = self.assignments.add(&this_week(), names)?;
         self.show_saved(changed);
         Ok(())
     }
 
     pub fn remove_assignment(&self, names: &[String]) -> Result<(), String> {
+        known_people::lock(&self.people).typed(names);
         let changed = self.assignments.remove(&this_week(), names)?;
         self.show_saved(changed);
         Ok(())
@@ -996,7 +1041,7 @@ async fn check_window(context: &Context, source: TvSource) -> Result<(), String>
 async fn guarded<T: Send + 'static>(
     work: impl Future<Output = Result<T, String>> + Send + 'static,
 ) -> Result<T, String> {
-    tokio::spawn(work).await.unwrap_or_else(|_| Err("Ocurrió un error inesperado en la app.".into()))
+    tokio::spawn(work).await.unwrap_or_else(|_| Err(UNEXPECTED.into()))
 }
 
 #[cfg(test)]

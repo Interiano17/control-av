@@ -66,32 +66,73 @@ pub struct SystemCheck {
     pub stage: CheckStage,
 }
 
+/// One light in the top bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Light {
+    Ok,
+    Problem {
+        reason: String,
+    },
+    /// The app cannot know. The volunteer has to look.
+    ByHand,
+}
+
+impl Light {
+    pub fn is_ok(&self) -> bool {
+        *self == Self::Ok
+    }
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self::Problem { reason: "Todavía no se ha revisado.".into() }
+    }
+}
+
+impl<T> From<Result<T>> for Light {
+    fn from(result: Result<T>) -> Self {
+        match result {
+            Ok(_) => Self::Ok,
+            Err(error) => Self::Problem { reason: error.to_string() },
+        }
+    }
+}
+
 /// Lights in the top bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct Health {
-    pub obs: bool,
-    /// `None` when the app does not control Zoom and cannot know.
-    pub zoom: Option<bool>,
-    pub jw: bool,
-    pub displays: bool,
+    pub obs: Light,
+    pub zoom: Light,
+    pub jw: Light,
+    pub displays: Light,
+}
+
+impl Health {
+    pub fn lights(&self) -> [(&'static str, &Light); 4] {
+        [("OBS", &self.obs), ("Zoom", &self.zoom), ("JW Library", &self.jw), ("Pantallas", &self.displays)]
+    }
 }
 
 pub async fn health(platform: &Platform, config: &Config) -> Health {
     // Only the one for the TVs counts, not the main one.
-    let jw = async { Ok(media_window(platform, config).await?.is_some()) };
+    let jw = async {
+        let media = media_window(platform, config).await?;
+        media.ok_or_else(|| PlatformError::Other(JW_MEDIA_MISSING.into()))
+    };
     let zoom = async {
         match &platform.zoom {
-            Some(zoom) => Some(within(LIMIT, zoom.in_meeting(config)).await.unwrap_or(false)),
-            None => None,
+            Some(zoom) => within(LIMIT, check_meeting(zoom.as_ref(), config)).await.into(),
+            None => Light::ByHand,
         }
     };
     let (obs, zoom, jw, displays) = tokio::join!(
-        within(LIMIT, async { Ok(platform.obs.is_connected().await) }),
+        within(LIMIT, platform.obs.current_scene()),
         zoom,
         within(LIMIT, jw),
         within(LIMIT, check_displays(platform, config)),
     );
-    Health { obs: obs.unwrap_or(false), zoom, jw: jw.unwrap_or(false), displays: displays.is_ok() }
+    Health { obs: obs.into(), zoom, jw: jw.into(), displays: displays.into() }
 }
 
 async fn check_displays(platform: &Platform, config: &Config) -> Result<String> {
