@@ -193,7 +193,8 @@ impl Step {
         }
     }
 
-    async fn verify(self, context: &Context) -> Result<bool> {
+    /// Whether the effect of the step can be seen now.
+    pub async fn verify(self, context: &Context) -> Result<bool> {
         match self {
             Step::OpenProjector => Ok(context.projectors().await?.1.on_tv.len() == 1),
             Step::ShowOnTv(source) => context.shown_on_tv(source).await,

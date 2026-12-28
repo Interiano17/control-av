@@ -25,6 +25,7 @@ const base: Snapshot = {
   zoomTitleProblem: null,
   jwTitleProblem: null,
   tvProblem: null,
+  peopleProblem: null,
   sessionProblem: null,
   zoomTask: null,
   closeQuestion: false,
@@ -207,6 +208,38 @@ test("the simulator panel only appears when Rust offers it", async () => {
   await open();
   expect(screen.queryByText(/Simulador/)).not.toBeInTheDocument();
   expect(screen.getByText(/MODO SIMULADO/)).toBeInTheDocument();
+});
+
+test("in the simulator somebody can leave the meeting and come back", async () => {
+  const person = (id: string, name: string, me = false) => ({ id, name, me, videoOn: true, doubt: null });
+  const calls = await open(
+    {},
+    {
+      getSimulator: () => ({
+        obsConnected: true,
+        inMeeting: true,
+        tvConnected: true,
+        jwOpen: true,
+        secondWindowOpen: true,
+        projectorOpen: true,
+        scene: "Discursante",
+        onTv: "",
+        participants: [person("own", "Audio y Video", true), person("j", "José Ramírez")],
+        away: [person("m", "María Torres")],
+        spotlighted: [],
+        fault: null,
+      }),
+      changeSimulator: () => null,
+    },
+  );
+  expect(await screen.findAllByText("Sale")).toHaveLength(1);
+  await fireEvent.click(screen.getByLabelText("Sacar de la reunión a José Ramírez"));
+  await fireEvent.click(screen.getByText("Vuelve María Torres"));
+  const changes = calls.calls.filter((call) => call.command === "changeSimulator").map((call) => call.args);
+  expect(changes).toEqual([
+    { change: { kind: "present", id: "j", on: false } },
+    { change: { kind: "present", id: "m", on: true } },
+  ]);
 });
 
 test("the system check lists problems", async () => {
@@ -459,11 +492,54 @@ test("a Zoom window without its title is shown in red until it is solved", async
 });
 
 test("says that the TVs may be empty until it is solved", async () => {
-  await open({ tvProblem: "La ventana multimedia de JW Library no está." });
+  const text = "Las teles pueden verse vacías. La ventana multimedia de JW Library no está.";
+  await open({ tvProblem: { text, canOpenProjector: false } });
   expect(screen.getByRole("alert")).toHaveTextContent("Las teles pueden verse vacías. La ventana multimedia");
   expect(button("Poner discursante en las teles")).toBeEnabled();
   await events.snapshotChanged.emit(base);
   await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+test("the warning about the projector can open it and nothing claims what the TVs show", async () => {
+  const calls = await open(
+    { state: { kind: "speakerOnTv" }, tvProblem: { text: "El proyector de OBS se cerró.", canOpenProjector: true } },
+    {
+      openProjector: () => {
+        throw "OBS no lo abrió.";
+      },
+    },
+  );
+  expect(screen.queryByText(/En las teles:/)).not.toBeInTheDocument();
+  expect(screen.getByText("Algo cambió. Abajo dice qué revisar.")).toBeInTheDocument();
+  await fireEvent.click(button("Abrir proyector"));
+  expect(calls.calls.map((call) => call.command)).toEqual(["openProjector"]);
+  expect(await screen.findByText("OBS no lo abrió.")).toBeInTheDocument();
+
+  const running = { label: "Abrir el proyector", number: 1, total: 1 };
+  const tvProblem = { text: "El proyector de OBS se cerró.", canOpenProjector: true };
+  await events.snapshotChanged.emit({ ...base, tvProblem, running });
+  await waitFor(() => expect(button("Abrir proyector")).toBeDisabled());
+  await events.snapshotChanged.emit({ ...base, tvProblem: { ...tvProblem, canOpenProjector: false } });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Abrir proyector" })).not.toBeInTheDocument());
+});
+
+test("during an assignment it says who turned the camera off or left", async () => {
+  const live: Snapshot = {
+    ...base,
+    state: { kind: "assignmentLive" },
+    allowed: ["endAssignment", "restore"],
+    slots: [
+      { name: "José", status: { kind: "cameraOff", participant: { id: "j", name: "José Ramírez" } } },
+      { name: "María", status: { kind: "notFound" } },
+    ],
+  };
+  await open(live);
+  expect(screen.getByText("Apagó la cámara.")).toBeInTheDocument();
+  expect(screen.getByText("Ya no aparece en Zoom con ese nombre.")).toBeInTheDocument();
+  expect(button("Terminar asignación")).toBeEnabled();
+  await events.snapshotChanged.emit({ ...live, peopleProblem: "El panel de participantes está cerrado." });
+  expect(await screen.findByText(/lo último que se supo. El panel de participantes está cerrado/)).toBeInTheDocument();
+  expect(screen.getByText("Apagó la cámara.")).toBeInTheDocument();
 });
 
 test("only the trial app accepts a computer without timer", async () => {

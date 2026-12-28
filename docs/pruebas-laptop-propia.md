@@ -232,6 +232,16 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
   - **Iniciar asignación**, con la ventana que usa la asignación minimizada.
   - Anota si se nota una espera entre pulsar el botón y el cambio.
 - [ ] **Volver a JW Library sin su ventana:** con el discursante en las teles, cierra la ventana multimedia de JW Library y pulsa **Terminar discurso**. Termina bien y avisa en rojo "Las teles pueden verse vacías". Anota qué se ve en las teles: ¿nada, o la última imagen congelada? Abre la ventana: el aviso se quita solo en unos segundos.
+- [ ] **El proyector se cierra a la mitad:** con el discursante en las teles, cierra el proyector con Esc. En unos 4 segundos sale en rojo "El proyector de OBS se cerró", y arriba ya no dice qué hay en las teles. Pulsa **Abrir proyector** en ese aviso: vuelve el discursante y el aviso se quita.
+  - Repítelo con una imagen y con una asignación.
+  - Cierra **OBS completo** y vuelve a abrirlo. Primero pide abrir OBS, y al reconectarse ofrece el botón.
+- [ ] **Algo más cambia en las teles:** en cada caso sale un aviso en rojo que dice qué hacer, la app no toca nada, y al arreglarlo a mano el aviso se quita solo.
+  - En OBS, oculta la fuente que se ve en la escena del proyector.
+  - Minimiza la ventana que se está mostrando.
+  - Con una imagen mostrada, elige otra escena en OBS: "Los de Zoom ya no ven la imagen".
+- [ ] **Sin avisos falsos** *(pendiente)*: deja cada caso (discursante, imagen y asignación) unos 5 minutos sin tocar nada. No debe salir ningún aviso. Si sale, anota el texto y si se quitó solo.
+- [ ] **Durante la asignación:** con una asignación de dos en las teles, apaga la cámara del teléfono. En unos 15 segundos dice "Apagó la cámara". Enciéndela y saca al teléfono de la reunión: dice "Ya no aparece en Zoom con ese nombre". La asignación sigue, y **Terminar asignación** funciona.
+  - Cierra el panel de participantes: dice que no se pudo comprobar y por qué, y deja lo último que se supo.
 - [ ] **Persona que se fue:** prepara una asignación y saca al teléfono de la reunión antes de iniciarla. La app no destaca a nadie más y lo dice.
 - [ ] **Texto equivocado de Zoom (seguridad):** en **Configuración → Textos de Zoom**, cambia "Quitar destacado" por **"Quitar"** y guarda. Destaca al teléfono y luego pulsa **Quitar destacado** en Probar Zoom. La app **se detiene** y dice que «Quitar» es parte de «Quitar destacado». **El teléfono no sale de la reunión.** Después vuelve a escribir "Quitar destacado".
 
@@ -257,6 +267,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ## 11. Compartir pantalla *(pendientes)*
 
 - [ ] **La laptop comparte pantalla en Zoom.** Mientras comparte:
+  - Con el discursante en las teles, al empezar y al terminar de compartir, ¿sale algún aviso sobre las teles? ¿Era cierto?
   - ¿la segunda ventana sigue con su título? ¿La app muestra algún aviso en rojo?
   - Al dejar de compartir, ¿todo vuelve a verse en verde en "Revisar sistema"?
 - [ ] **El teléfono comparte pantalla.** ¿Qué pasa con la segunda ventana de Zoom y con lo que se ve en el proyector?
@@ -282,6 +293,7 @@ La lista de participantes no debe caber en el panel. Zoom no deja hacerlo tan ba
 - [ ] Cuando eso funcione, y en un momento que no afecte la reunión, una **asignación** completa.
   - Al **Preparar** dice "Buscando en la lista de Zoom…" y encuentra a las personas.
   - Si alguien apaga o enciende su cámara, la app lo nota en unos segundos, moviendo la lista si hace falta.
+  - Con la asignación en las teles, la app mueve la lista cada 10 segundos. Anota si le estorba a quien usa el panel.
 
 ---
 

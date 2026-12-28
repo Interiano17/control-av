@@ -284,7 +284,9 @@ export type ShortcutConfig = {
 /**  A shortcut that could not be used, with the same message its button would give. */
 export type ShortcutRejected = string;
 
-export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "projectorOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
+export type SimulatorChange = { kind: "obsConnected"; on: boolean } | { kind: "inMeeting"; on: boolean } | { kind: "tvConnected"; on: boolean } | { kind: "jwOpen"; on: boolean } | { kind: "secondWindowOpen"; on: boolean } | { kind: "projectorOpen"; on: boolean } | { kind: "camera"; id: string; on: boolean } | 
+/**  Somebody leaves the meeting or comes back. */
+{ kind: "present"; id: string; on: boolean } | { kind: "fault"; fault?: Fault | null };
 
 /**  What the simulator panel shows. */
 export type SimulatorState = {
@@ -297,6 +299,7 @@ export type SimulatorState = {
 	scene: string,
 	onTv: string,
 	participants: Participant[],
+	away: Participant[],
 	/**  Ids of the participants that are spotlighted. */
 	spotlighted: string[],
 	fault?: Fault | null,
@@ -335,8 +338,10 @@ export type Snapshot = {
 	zoomTitleProblem?: string | null,
 	/**  The same for the window of JW Library for the TVs. */
 	jwTitleProblem?: string | null,
-	/**  Why the TVs may be empty although JW Library was put on them. Gone as soon as it is solved. */
-	tvProblem?: string | null,
+	/**  Why the TVs may not show what they should. Gone as soon as it is solved. */
+	tvProblem?: TvProblem | null,
+	/**  Why nobody knows how the people of the assignment on the TVs are now. `slots` has the last known. */
+	peopleProblem?: string | null,
 	/**  Why the file of what is going on could not be saved or deleted. It blocks nothing. */
 	sessionProblem?: string | null,
 	update?: UpdateOffer | null,
@@ -388,6 +393,13 @@ export type TimingConfig = {
 	listPauseMs: number,
 	/**  Extra time for a step that may have to look for somebody in the whole list of Zoom. */
 	searchSeconds: number,
+};
+
+/**  Why the TVs, or the image for Zoom, may not be as they should. */
+export type TvProblem = {
+	text: string,
+	/**  The projector is missing and the app can open it, if the volunteer wants. */
+	canOpenProjector: boolean,
 };
 
 export type UpdateOffer = {

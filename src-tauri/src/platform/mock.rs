@@ -60,6 +60,8 @@ struct World {
     kept: Kept,
     in_meeting: bool,
     participants: Vec<Participant>,
+    /// Who left the meeting and may come back.
+    away: Vec<Participant>,
     /// How many rows of the panel are in sight. The rest are not read, as in the real one.
     in_sight: usize,
     /// The first row in sight.
@@ -85,6 +87,7 @@ pub struct SimulatorState {
     pub scene: String,
     pub on_tv: String,
     pub participants: Vec<Participant>,
+    pub away: Vec<Participant>,
     /// Ids of the participants that are spotlighted.
     pub spotlighted: Vec<String>,
     pub fault: Option<Fault>,
@@ -93,14 +96,36 @@ pub struct SimulatorState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SimulatorChange {
-    ObsConnected { on: bool },
-    InMeeting { on: bool },
-    TvConnected { on: bool },
-    JwOpen { on: bool },
-    SecondWindowOpen { on: bool },
-    ProjectorOpen { on: bool },
-    Camera { id: String, on: bool },
-    Fault { fault: Option<Fault> },
+    ObsConnected {
+        on: bool,
+    },
+    InMeeting {
+        on: bool,
+    },
+    TvConnected {
+        on: bool,
+    },
+    JwOpen {
+        on: bool,
+    },
+    SecondWindowOpen {
+        on: bool,
+    },
+    ProjectorOpen {
+        on: bool,
+    },
+    Camera {
+        id: String,
+        on: bool,
+    },
+    /// Somebody leaves the meeting or comes back.
+    Present {
+        id: String,
+        on: bool,
+    },
+    Fault {
+        fault: Option<Fault>,
+    },
 }
 
 pub struct MockSystem {
@@ -328,6 +353,7 @@ impl MockSystem {
                     person("jose", "JOSÉ RAMÍREZ", false),
                     person("maria", "Hna. María Torres", false),
                 ],
+                away: vec![],
                 in_sight: usize::MAX,
                 first_row: 0,
                 wheel_works: true,
@@ -398,6 +424,7 @@ impl MockSystem {
             scene: world.scene.clone(),
             on_tv: world.on_tv(),
             participants: world.participants.clone(),
+            away: world.away.clone(),
             spotlighted: world.spotlights.clone(),
             fault: world.fault,
         }
@@ -444,6 +471,14 @@ impl MockSystem {
                     if !on {
                         world.spotlights.retain(|spotlighted| *spotlighted != id);
                     }
+                }
+            }
+            SimulatorChange::Present { id, on } => {
+                let World { participants, away, spotlights, .. } = &mut *world;
+                let (from, to) = if on { (away, participants) } else { (participants, away) };
+                if let Some(index) = from.iter().position(|person| person.id == id) {
+                    to.push(from.remove(index));
+                    spotlights.retain(|spotlighted| *spotlighted != id);
                 }
             }
             SimulatorChange::Fault { fault } => world.fault = fault,

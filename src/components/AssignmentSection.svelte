@@ -67,9 +67,19 @@
   {:else}
     <ul class="slots">
       {#each snapshot.slots as slot, index (index)}
-        <SlotRow {slot} waiting={app.can("cancelAssignment")} onchoose={(id) => app.choose(index, id)} />
+        <SlotRow
+          {slot}
+          waiting={app.can("cancelAssignment")}
+          live={snapshot.state.kind === "assignmentLive"}
+          onchoose={(id) => app.choose(index, id)}
+        />
       {/each}
     </ul>
+    {#if snapshot.peopleProblem}
+      <p class="unknown" role="status">
+        No se pudo comprobar cómo sigue la asignación. Arriba está lo último que se supo. {snapshot.peopleProblem}
+      </p>
+    {/if}
     <div class="pair">
       <ActionButton {app} action="startAssignment" big>Iniciar asignación</ActionButton>
       <ActionButton {app} action="endAssignment" big>Terminar asignación</ActionButton>
@@ -101,7 +111,8 @@
     font-weight: 600;
   }
 
-  .by-hand {
+  .by-hand,
+  .unknown {
     padding: 10px 14px;
     border-radius: var(--radius);
     background: var(--warn-bg);

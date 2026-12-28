@@ -26,6 +26,8 @@
           <p>La app se detuvo. Abajo dice qué falta.</p>
         {:else if snapshot.state.kind === "interrupted"}
           <p>Abajo dice qué hacer.</p>
+        {:else if snapshot.tvProblem}
+          <p>Algo cambió. Abajo dice qué revisar.</p>
         {:else}
           <p>En las teles: {modeTexts[snapshot.state.kind].onTv}</p>
         {/if}

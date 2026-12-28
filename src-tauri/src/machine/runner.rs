@@ -8,25 +8,28 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tokio::time::Instant;
 
-use super::sequences::{needed_on_tv, steps, within, Context, Step};
+use super::sequences::{needed_on_tv, steps, within, Context, Projectors, Step};
 use super::state::{Action, AppState, Mode};
 use super::{jw_windows, tv_windows, zoom_windows};
 use crate::assignments::{clean_names, this_week, AssignmentsFile};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile, TvSource, WindowRole};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
-use crate::platform::{Display, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
+use crate::platform::{Display, Participant, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
 use crate::session::{Session, SessionFile};
 use crate::storage::Loaded;
 
 mod preparing;
 mod updates;
+mod watching;
 pub mod window_test;
 pub mod zoom_test;
 
 use preparing::{slots_for, Roster};
 use updates::{PendingUpdate, UpdateOffer, UpdateStage};
+use watching::TvProblem;
 
 const LOG_LIMIT: usize = 100;
 const READ_LIMIT: Duration = Duration::from_secs(5);
@@ -72,8 +75,10 @@ pub struct Snapshot {
     pub zoom_title_problem: Option<String>,
     /// The same for the window of JW Library for the TVs.
     pub jw_title_problem: Option<String>,
-    /// Why the TVs may be empty although JW Library was put on them. Gone as soon as it is solved.
-    pub tv_problem: Option<String>,
+    /// Why the TVs may not show what they should. Gone as soon as it is solved.
+    pub tv_problem: Option<TvProblem>,
+    /// Why nobody knows how the people of the assignment on the TVs are now. `slots` has the last known.
+    pub people_problem: Option<String>,
     /// Why the file of what is going on could not be saved or deleted. It blocks nothing.
     pub session_problem: Option<String>,
     pub update: Option<UpdateOffer>,
@@ -110,7 +115,14 @@ struct Inner {
     warning: Option<String>,
     zoom_title_problem: Option<String>,
     jw_title_problem: Option<String>,
-    tv_problem: Option<String>,
+    tv_problem: Option<TvProblem>,
+    /// Since when something is wrong on the TVs, before warning about it.
+    tv_doubt: Option<Instant>,
+    people_problem: Option<String>,
+    /// When to look again at the people of the assignment on the TVs. `None` is now.
+    people_due: Option<Instant>,
+    /// Goes up with each button, so what was read before it is not used after it.
+    presses: u64,
     session_problem: Option<String>,
     update: Option<PendingUpdate>,
     zoom_by_hand: bool,
@@ -152,6 +164,8 @@ pub struct Engine {
     roster: tokio::sync::Mutex<Option<Roster>>,
     /// A button was pressed, so whatever was moving the list of Zoom stops.
     interrupt: tokio::sync::Notify,
+    /// Held while looking at the TVs.
+    watching: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
     emitting: Mutex<()>,
     notify: Box<dyn Fn(Snapshot) + Send + Sync>,
@@ -231,6 +245,7 @@ impl Engine {
             naming: tokio::sync::Mutex::default(),
             roster: tokio::sync::Mutex::default(),
             interrupt: tokio::sync::Notify::new(),
+            watching: tokio::sync::Mutex::default(),
             inner: Mutex::new(Inner {
                 names_lost: state == AppState::Interrupted { session: None },
                 state,
@@ -251,6 +266,10 @@ impl Engine {
                 zoom_title_problem: None,
                 jw_title_problem: None,
                 tv_problem: None,
+                tv_doubt: None,
+                people_problem: None,
+                people_due: None,
+                presses: 0,
                 session_problem: None,
                 update: None,
                 zoom_by_hand,
@@ -292,6 +311,7 @@ impl Engine {
             zoom_title_problem: inner.zoom_title_problem.clone(),
             jw_title_problem: inner.jw_title_problem.clone(),
             tv_problem: inner.tv_problem.clone(),
+            people_problem: inner.people_problem.clone(),
             session_problem: inner.session_problem.clone(),
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
@@ -351,6 +371,7 @@ impl Engine {
             let labels: Vec<String> = plan.iter().map(|step| step.label(&context)).collect();
             let first = labels.first().cloned().unwrap_or_default();
             inner.running = Some(RunningStep { label: first, number: 1, total: plan.len() as u32 });
+            inner.presses += 1;
             (target, context, plan, labels, by_hand)
         };
         self.interrupt.notify_waiters();
@@ -373,6 +394,9 @@ impl Engine {
                 inner.zoom_task = None;
             }
             inner.tv_problem = None;
+            inner.tv_doubt = None;
+            inner.people_problem = None;
+            inner.people_due = None;
             inner.add_log(LogLevel::Info, action.label());
             // Before the first step, so it is known even if the app closes halfway. A file that could not
             // be read stays: a new one would say that nobody was spotlighted.
@@ -408,7 +432,8 @@ impl Engine {
             let mut inner = self.inner();
             inner.add_log(LogLevel::Ok, &labels[index]);
             if let Err(problem) = window {
-                inner.add_log(LogLevel::Error, format!("Las teles pueden verse vacías. {problem}"));
+                let problem = TvProblem::empty(&problem);
+                inner.add_log(LogLevel::Error, &problem.text);
                 inner.tv_problem = Some(problem);
             }
         }
@@ -508,31 +533,19 @@ impl Engine {
         if changed {
             self.emit();
         }
-        self.refresh_slots().await;
         self.name_windows().await;
-        self.refresh_tv_problem().await;
+        self.watch_tvs().await;
+        // In a big meeting it may take long, and the TVs cannot wait for it.
+        tokio::select! {
+            () = self.refresh_people() => {}
+            () = self.keep_watching_tvs() => {}
+        }
         self.refresh_update().await;
     }
 
-    /// Takes the warning away once the window of JW Library is back.
-    async fn refresh_tv_problem(&self) {
-        let (known, context) = {
-            let inner = self.inner();
-            if inner.running.is_some() || inner.tv_problem.is_none() {
-                return;
-            }
-            (inner.tv_problem.clone(), self.context(inner.config.clone()))
-        };
-        let problem = check_window(&context, TvSource::JwLibrary).await.err();
-        {
-            let mut inner = self.inner();
-            // A button may have been pressed while reading.
-            if inner.running.is_some() || inner.tv_problem != known || problem == known {
-                return;
-            }
-            inner.tv_problem = problem;
-        }
-        self.emit();
+    async fn refresh_people(&self) {
+        self.refresh_slots().await;
+        self.watch_people().await;
     }
 
     /// Titles that OBS needs, one window after the other. Never during a sequence.
@@ -647,7 +660,8 @@ impl Engine {
         Context { platform: self.platform.clone(), config, assignees: vec![] }
     }
 
-    /// "Abrir proyector" in "Revisar sistema". Only when it is missing, like the first step of the TVs.
+    /// "Abrir proyector" in "Revisar sistema" and in the warning about the TVs. Only when it is missing, like
+    /// the first step of the TVs.
     pub async fn open_projector(&self) -> Result<(), String> {
         let step = Step::OpenProjector;
         let context = {
@@ -657,6 +671,7 @@ impl Engine {
             }
             let context = self.context(inner.config.clone());
             inner.running = Some(RunningStep { label: step.label(&context), number: 1, total: 1 });
+            inner.presses += 1;
             context
         };
         self.emit();
@@ -671,6 +686,8 @@ impl Engine {
             }
         }
         self.emit();
+        // So the warning does not stay until the next look.
+        self.watch_tvs().await;
         result
     }
 

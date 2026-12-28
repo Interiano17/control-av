@@ -9,7 +9,7 @@ use crate::platform::mock::{
     display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
     SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_OBS,
 };
-use crate::platform::{CaptureTarget, Participant, Shortcuts, Source};
+use crate::platform::{CaptureTarget, Displays, Obs, Participant, Shortcuts, Source};
 use crate::storage::test_dir;
 
 const JW: &str = SIMULATED_JW;
@@ -1098,7 +1098,7 @@ fn reopen_jw(system: &MockSystem) {
 }
 
 fn tv_problem(lab: &Lab) -> Option<String> {
-    lab.engine.snapshot().tv_problem
+    lab.engine.snapshot().tv_problem.map(|problem| problem.text)
 }
 
 /// The button changes nothing and says why. Once its window is fine, it works.
@@ -1940,4 +1940,337 @@ async fn an_update_waits_until_what_was_left_halfway_is_solved() {
     assert!(lab.engine.install_update().await.is_err());
     lab.run(Action::Restore).await;
     assert_eq!(offer(&lab).blocked, None);
+}
+
+/// Shown in the modes where the TVs are watched.
+const WATCHED: [Mode; 3] = [Mode::SpeakerOnTv, Mode::ImageShown, Mode::AssignmentLive];
+
+async fn lab_in(mode: Mode) -> Lab {
+    let lab = Lab::new();
+    lab.go_to(mode).await;
+    lab
+}
+
+/// The warning appears after two looks, nothing is touched, and it goes away by itself.
+async fn assert_warns(mode: Mode, wrong: impl AsyncFn(&Lab), solve: impl AsyncFn(&Lab), expected: &str) {
+    let lab = lab_in(mode).await;
+    wait_seconds(&lab, 6).await;
+    assert_eq!((tv_problem(&lab), errors(&lab)), (None, 0), "{mode:?} {expected}");
+    wrong(&lab).await;
+    lab.system.take_changes();
+    lab.engine.refresh().await;
+    assert_eq!(tv_problem(&lab), None, "{mode:?} {expected}: one look is not enough");
+    wait_seconds(&lab, 20).await;
+    let text = tv_problem(&lab).unwrap_or_else(|| panic!("{mode:?} {expected}"));
+    assert!(text.contains(expected), "{mode:?} {expected}: {text}");
+    let logged = lab.engine.snapshot().log.iter().filter(|entry| entry.text == text).count();
+    assert_eq!(logged, 1, "{mode:?} {expected}: once in the log");
+    assert_eq!(lab.state(), mode.into());
+    assert!(lab.system.take_changes().is_empty(), "{mode:?} {expected}: it only warns");
+
+    solve(&lab).await;
+    lab.engine.refresh().await;
+    assert_eq!(tv_problem(&lab), None, "{mode:?} {expected}");
+    assert_eq!(lab.engine.snapshot().log[0].text, "Se resolvió el problema con las teles");
+    assert_eq!(lab.seen.lock().unwrap().last().unwrap().tv_problem, None, "the interface knows");
+}
+
+fn simulate(change: SimulatorChange) -> impl AsyncFn(&Lab) {
+    async move |lab: &Lab| lab.system.simulate(change.clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_projector_that_closes_is_noticed() {
+    for (mode, what) in WATCHED.into_iter().zip(["al discursante", "la imagen", "la asignación"]) {
+        let closed = simulate(SimulatorChange::ProjectorOpen { on: false });
+        assert_warns(mode, closed, simulate(SimulatorChange::ProjectorOpen { on: true }), what).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_button_of_the_warning_opens_the_projector() {
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    wait_seconds(&lab, 4).await;
+    assert!(lab.engine.snapshot().tv_problem.unwrap().can_open_projector);
+    lab.engine.open_projector().await.unwrap();
+    assert_eq!(tv_problem(&lab), None, "without waiting for the next look");
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_button_is_offered_only_when_it_would_work() {
+    let offered = async |lab: &Lab, expected: &str| {
+        wait_seconds(lab, 4).await;
+        let problem = lab.engine.snapshot().tv_problem.unwrap();
+        assert!(problem.text.contains(expected), "{expected}: {}", problem.text);
+        problem.can_open_projector
+    };
+    // OBS closed whole, and opened again without its projector.
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    assert!(!offered(&lab, "Abre OBS").await);
+    lab.system.simulate(SimulatorChange::ObsConnected { on: true });
+    assert!(offered(&lab, "se cerró").await);
+
+    lab.system.open_window(projector(20, 2));
+    assert!(!offered(&lab, "pantalla 2").await);
+
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    lab.system.open_window(projector(20, 4));
+    assert!(!offered(&lab, "2 proyectores").await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_source_on_the_tvs_is_noticed() {
+    let sources = Config::simulated().obs.sources;
+    let scene = Config::simulated().obs.projector_scene;
+    for (mode, own) in WATCHED.into_iter().zip([TvSource::Speaker, TvSource::JwLibrary, TvSource::Assignment]) {
+        let show = |shown: bool| {
+            let (scene, own) = (scene.clone(), sources.get(own).to_string());
+            async move |lab: &Lab| lab.system.show_source(&scene, &own, shown).await.unwrap()
+        };
+        assert_warns(mode, show(false), show(true), "otra cosa").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_closes_later_is_noticed() {
+    for (edit, expected) in SECOND_PROBLEMS {
+        let lab = lab_in(Mode::SpeakerOnTv).await;
+        edit(&lab.system);
+        // Opened again it gets its title back before anybody has to know.
+        wait_seconds(&lab, 6).await;
+        assert_eq!(tv_problem(&lab).is_some(), expected != SPEAKER_RENAMED, "{expected}");
+    }
+    let minimize = |on: bool| async move |lab: &Lab| lab.system.minimize(SIMULATED_JW_MEDIA_TITLE, on);
+    assert_warns(Mode::ImageShown, minimize(true), minimize(false), "sin minimizar").await;
+    let minimize = |on: bool| async move |lab: &Lab| lab.system.minimize(ZOOM, on);
+    assert_warns(Mode::AssignmentLive, minimize(true), minimize(false), "minimizada").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scene_that_changes_takes_the_image_away_from_zoom() {
+    let choose = |scene: &'static str| async move |lab: &Lab| lab.system.set_scene(scene).await.unwrap();
+    assert_warns(Mode::ImageShown, choose("Lector"), choose(SIMULATED_IMAGE_SCENE), "ya no ven la imagen").await;
+
+    // Without an image the scene is up to the volunteer.
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    choose("Lector")(&lab).await;
+    wait_seconds(&lab, 6).await;
+    assert_eq!(tv_problem(&lab), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn not_being_able_to_look_is_not_a_closed_projector() {
+    let obs = |on: bool| simulate(SimulatorChange::ObsConnected { on });
+    assert_warns(Mode::SpeakerOnTv, obs(false), obs(true), "No se pudo comprobar").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moment_without_projector_warns_nobody() {
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    for _ in 0..3 {
+        lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+        // Two looks at the same time are still one.
+        tokio::join!(lab.engine.refresh(), lab.engine.refresh());
+        lab.system.simulate(SimulatorChange::ProjectorOpen { on: true });
+        wait_seconds(&lab, 2).await;
+    }
+    assert_eq!((tv_problem(&lab), errors(&lab)), (None, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_the_usual_on_the_tvs_nobody_watches_them() {
+    for mode in [Mode::Idle, Mode::AssignmentPreparing, Mode::ZoomEnded] {
+        let lab = lab_in(mode).await;
+        lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+        wait_seconds(&lab, 6).await;
+        assert_eq!(tv_problem(&lab), None, "{mode:?}");
+    }
+    // Stopped halfway, or closed: there the app already says what to do.
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    let reopened = lab.reopen();
+    reopened.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    wait_seconds(&reopened, 6).await;
+    assert!(matches!(reopened.state(), AppState::Interrupted { .. }));
+    assert_eq!(tv_problem(&reopened), None);
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    lab.run(Action::ShowImage).await;
+    assert!(matches!(lab.state(), AppState::Error { .. }));
+    wait_seconds(&lab, 6).await;
+    assert_eq!(tv_problem(&lab), None);
+}
+
+/// So there is time for something else during a look.
+struct SlowDisplays(Arc<dyn Displays>);
+
+#[async_trait::async_trait]
+impl Displays for SlowDisplays {
+    async fn list(&self) -> Result<Vec<Display>, crate::platform::PlatformError> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.0.list().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_seen_before_a_button_is_not_used_after_it() {
+    // Whenever the button comes during the look.
+    for moment in (0..200).step_by(10) {
+        let lab = Lab::with_platform(Config::simulated(), |platform| {
+            let displays = Arc::new(SlowDisplays(platform.displays.clone()));
+            Platform { displays, ..platform }
+        });
+        lab.go_to(Mode::SpeakerOnTv).await;
+        lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+        wait_seconds(&lab, 2).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let engine = lab.engine.clone();
+        let look = tokio::spawn(async move { engine.watch_tvs().await });
+        tokio::time::sleep(Duration::from_millis(moment)).await;
+        let warned = errors(&lab);
+        lab.engine.open_projector().await.unwrap();
+        look.await.unwrap();
+        assert_eq!((tv_problem(&lab), errors(&lab)), (None, warned), "{moment}");
+    }
+}
+
+fn status(lab: &Lab, slot: usize) -> crate::names::SlotStatus {
+    lab.engine.snapshot().slots[slot].status.clone()
+}
+
+fn is_ready(lab: &Lab, slot: usize) -> bool {
+    lab.engine.snapshot().slots[slot].ready().is_some()
+}
+
+fn present(lab: &Lab, id: &str, on: bool) {
+    lab.system.simulate(SimulatorChange::Present { id: id.into(), on });
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_of_the_assignment_who_leaves_or_turns_the_camera_off_is_noticed() {
+    use crate::names::SlotStatus;
+
+    let lab = lab_in(Mode::AssignmentLive).await;
+    wait_seconds(&lab, 2).await;
+    lab.camera("jose", false);
+    wait_seconds(&lab, 16).await;
+    assert!(matches!(status(&lab, 0), SlotStatus::CameraOff { .. }));
+    assert!(is_ready(&lab, 1));
+    assert!(lab.engine.snapshot().log[0].text.contains("RAMÍREZ apagó la cámara"));
+    wait_seconds(&lab, 30).await;
+    assert_eq!(errors(&lab), 1, "once in the log");
+
+    lab.camera("jose", true);
+    present(&lab, "maria", false);
+    wait_seconds(&lab, 16).await;
+    assert!(is_ready(&lab, 0));
+    assert_eq!(status(&lab, 1), SlotStatus::NotFound);
+    assert_eq!(lab.engine.snapshot().slots[1].name, "Hna. María Torres");
+    // Nothing changes by itself, and it ends as always.
+    assert_eq!((lab.state(), tv_problem(&lab)), (AppState::AssignmentLive, None));
+    assert_eq!(lab.on_tv(), SHOWS_ASSIGNMENT);
+
+    present(&lab, "maria", true);
+    wait_seconds(&lab, 16).await;
+    assert!(is_ready(&lab, 1));
+    present(&lab, "maria", false);
+    wait_seconds(&lab, 16).await;
+    lab.run(Action::EndAssignment).await;
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_similar_name_does_not_take_the_place_of_who_left() {
+    let lab = lab_in(Mode::AssignmentLive).await;
+    let mut people = lab.system.simulator_state().participants;
+    for person in &mut people {
+        if person.id == "jose" {
+            (person.id, person.name) = ("other".into(), "José Ramírez Díaz".into());
+        }
+    }
+    lab.system.set_participants(people);
+    wait_seconds(&lab, 16).await;
+    assert_eq!(status(&lab, 0), crate::names::SlotStatus::NotFound);
+}
+
+#[tokio::test(start_paused = true)]
+async fn who_is_not_in_a_list_seen_by_halves_has_not_left() {
+    let lab = lab_in(Mode::AssignmentLive).await;
+    lab.system.break_wheel();
+    lab.system.set_in_sight(1);
+    wait_seconds(&lab, 16).await;
+    assert_eq!(status(&lab, 0), crate::names::SlotStatus::OutOfSight);
+    assert_eq!(errors(&lab), 0, "nobody left");
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_panel_the_last_known_stays_with_the_reason() {
+    let lab = lab_in(Mode::AssignmentLive).await;
+    lab.camera("jose", false);
+    wait_seconds(&lab, 16).await;
+    let known = lab.engine.snapshot().slots;
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    wait_seconds(&lab, 40).await;
+    let snapshot = lab.engine.snapshot();
+    assert_eq!(snapshot.slots, known);
+    assert!(snapshot.people_problem.is_some());
+    assert_eq!(errors(&lab), 2, "once in the log");
+
+    lab.system.simulate(SimulatorChange::InMeeting { on: true });
+    wait_seconds(&lab, 16).await;
+    assert_eq!(lab.engine.snapshot().people_problem, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_a_big_meeting_the_list_goes_to_each_person() {
+    use crate::names::SlotStatus;
+
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.go_to(Mode::AssignmentLive).await;
+    wait_seconds(&lab, 4).await;
+    lab.camera("maria", false);
+    wait_seconds(&lab, 44).await;
+    assert!(is_ready(&lab, 0));
+    assert!(matches!(status(&lab, 1), SlotStatus::CameraOff { .. }));
+    present(&lab, "jose", false);
+    wait_seconds(&lab, 60).await;
+    assert_eq!(status(&lab, 0), SlotStatus::NotFound);
+    lab.run(Action::EndAssignment).await;
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_does_not_wait_for_the_list_of_a_live_assignment() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(1);
+    lab.go_to(Mode::AssignmentLive).await;
+    let engine = lab.engine.clone();
+    let looking = tokio::spawn(async move {
+        loop {
+            engine.watch_people().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+    // Until the list is moving.
+    let row = lab.system.first_row();
+    while lab.system.first_row() == row {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    lab.run(Action::EndAssignment).await;
+    lab.assert_normal();
+    assert!(!looking.is_finished());
+    looking.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_tvs_are_watched_while_the_list_moves() {
+    let lab = lab_in(Mode::AssignmentLive).await;
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    // Reading the list never ends.
+    let _reading = lab.engine.roster.lock().await;
+    let _ = tokio::time::timeout(Duration::from_secs(6), lab.engine.refresh()).await;
+    assert!(tv_problem(&lab).unwrap().contains("la asignación"));
 }

@@ -124,6 +124,26 @@ fn find<'a>(typed: &str, participants: &[&'a Participant]) -> Match<'a> {
     }
 }
 
+fn status_of(participant: &Participant) -> SlotStatus {
+    if let Some(reason) = &participant.doubt {
+        SlotStatus::Doubt { participant: participant.into(), reason: reason.clone() }
+    } else if participant.video_on {
+        SlotStatus::Ready { participant: participant.into() }
+    } else {
+        SlotStatus::CameraOff { participant: participant.into() }
+    }
+}
+
+/// How the people already on the TVs are now, with their name in Zoom. Only them: somebody else with a
+/// similar name does not take their place.
+pub fn follow(live: &[Candidate], participants: &[Participant]) -> Vec<Slot> {
+    let status = |person: &Candidate| {
+        let found = participants.iter().find(|participant| participant.id == person.id);
+        found.map_or(SlotStatus::NotFound, status_of)
+    };
+    live.iter().map(|person| Slot { name: person.name.clone(), status: status(person) }).collect()
+}
+
 /// Finds who each typed name is. `chosen` holds the ids picked by the volunteer. This laptop is never
 /// one of them.
 pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Participant]) -> Vec<Slot> {
@@ -151,13 +171,7 @@ pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Part
                 }
                 Match::One(participant) => {
                     taken.push(participant.id.clone());
-                    if let Some(reason) = &participant.doubt {
-                        SlotStatus::Doubt { participant: participant.into(), reason: reason.clone() }
-                    } else if participant.video_on {
-                        SlotStatus::Ready { participant: participant.into() }
-                    } else {
-                        SlotStatus::CameraOff { participant: participant.into() }
-                    }
+                    status_of(participant)
                 }
             };
             Slot { name: name.clone(), status }

@@ -65,7 +65,12 @@
     {/if}
 
     {#if snapshot?.tvProblem}
-      <div class="notice bad" role="alert">Las teles pueden verse vacías. {snapshot.tvProblem}</div>
+      <div class="notice bad" role="alert">
+        <span>{snapshot.tvProblem.text}</span>
+        {#if snapshot.tvProblem.canOpenProjector}
+          <button disabled={!!snapshot.running} onclick={app.openProjector}>Abrir proyector</button>
+        {/if}
+      </div>
     {/if}
 
     {#if snapshot?.sessionProblem}

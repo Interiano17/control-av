@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::names::SlotStatus;
 use crate::platform::zoom_search::Wanted;
-use crate::platform::ZoomController;
+use crate::platform::{PlatformError, ZoomController};
 
 /// How long what was seen of somebody out of sight is good, while their camera is expected.
 const WAITING: Duration = Duration::from_secs(6);
@@ -82,33 +82,38 @@ impl Roster {
     }
 }
 
-/// Who is in the meeting, moving the list of Zoom only if it does not fit in its panel.
-async fn read_people(
+/// Who is in the meeting, moving the list of Zoom only if it does not fit in its panel. `who` says how
+/// the people of the assignment are, given who is there. With the list comes the reason why it could not
+/// be brought up to date, if any.
+pub async fn read_people(
     zoom: &dyn ZoomController,
     config: &Config,
-    (preparation, names, chosen): (u64, &[String], &[Option<String>]),
+    preparation: u64,
+    who: &(dyn Fn(&[Participant]) -> Vec<Slot> + Sync),
     known: &mut Option<Roster>,
-) -> Result<ParticipantList, crate::platform::PlatformError> {
+) -> Result<(ParticipantList, Option<PlatformError>), PlatformError> {
     let limit = READ_LIMIT + config.timing.search();
     let view = within(READ_LIMIT, zoom.participants(config)).await?;
     if view.complete() {
         *known = None;
-        return Ok(view);
+        return Ok((view, None));
     }
     let roster = match known {
         Some(roster) if roster.preparation == preparation => roster,
         _ => {
             let list = within(limit, zoom.search(config, &Wanted::Everybody)).await?;
-            return Ok(known.insert(Roster::new(preparation, list, Instant::now())).list.clone());
+            return Ok((known.insert(Roster::new(preparation, list, Instant::now())).list.clone(), None));
         }
     };
     let now = Instant::now();
     roster.see(&view, now);
-    let slots = resolve(names, chosen, &roster.list.people);
+    let slots = who(&roster.list.people);
+    let mut problem = None;
     // If the list cannot move now, what is known is still good: the steps look for each person again.
     if roster.needs_scan(&slots, now) {
-        if let Ok(list) = within(limit, zoom.search(config, &Wanted::Everybody)).await {
-            *roster = Roster::new(preparation, list, Instant::now());
+        match within(limit, zoom.search(config, &Wanted::Everybody)).await {
+            Ok(list) => *roster = Roster::new(preparation, list, Instant::now()),
+            Err(error) => problem = Some(error),
         }
     } else if let Some(id) = roster.next_to_see(&slots, now) {
         let wanted = Wanted::Person(id.clone());
@@ -116,10 +121,10 @@ async fn read_people(
             Ok(view) if wanted.is_in(&view) => roster.see(&view, Instant::now()),
             Ok(list) if list.complete() => *roster = Roster::new(preparation, list, Instant::now()),
             Ok(_) => roster.forget(&id),
-            Err(_) => {}
+            Err(error) => problem = Some(error),
         }
     }
-    Ok(roster.list.clone())
+    Ok((roster.list.clone(), problem))
 }
 
 /// The slots of the assignment, given who is in the meeting.
@@ -147,10 +152,11 @@ impl Engine {
             }
             (inner.config.clone(), inner.names.clone(), inner.chosen.clone(), inner.preparation)
         };
+        let who = |people: &[Participant]| resolve(&names, &chosen, people);
         // If Zoom cannot be read nobody counts as ready, so the assignment cannot start.
         let list = tokio::select! {
-            list = read_people(zoom.as_ref(), &config, (preparation, &names, &chosen), &mut roster) => {
-                list.unwrap_or_default()
+            list = read_people(zoom.as_ref(), &config, preparation, &who, &mut roster) => {
+                list.map(|(list, _)| list).unwrap_or_default()
             }
             () = &mut interrupted => return,
         };
@@ -178,7 +184,6 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::Participant;
 
     fn list(people: &[(&str, bool)], total: usize) -> ParticipantList {
         let person = |(name, video_on): &(&str, bool)| Participant {

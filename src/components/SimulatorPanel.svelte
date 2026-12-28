@@ -60,14 +60,25 @@
       <div>
         <h3>Cámaras en Zoom</h3>
         {#each simulator.participants as person (person.id)}
-          <label>
-            <input
-              type="checkbox"
-              checked={person.videoOn}
-              onchange={(event) => app.simulate({ kind: "camera", id: person.id, on: event.currentTarget.checked })}
-            />
-            {person.name}{simulator.spotlighted.includes(person.id) ? " (destacado)" : ""}
-          </label>
+          <div class="person">
+            <label>
+              <input
+                type="checkbox"
+                checked={person.videoOn}
+                onchange={(event) => app.simulate({ kind: "camera", id: person.id, on: event.currentTarget.checked })}
+              />
+              {person.name}{simulator.spotlighted.includes(person.id) ? " (destacado)" : ""}
+            </label>
+            {#if !person.me}
+              <button
+                aria-label="Sacar de la reunión a {person.name}"
+                onclick={() => app.simulate({ kind: "present", id: person.id, on: false })}>Sale</button
+              >
+            {/if}
+          </div>
+        {/each}
+        {#each simulator.away as person (person.id)}
+          <button onclick={() => app.simulate({ kind: "present", id: person.id, on: true })}>Vuelve {person.name}</button>
         {/each}
       </div>
     {/if}
@@ -123,6 +134,18 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .person {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .person button {
+    min-height: 0;
+    padding: 2px 10px;
   }
 
   .stacked {
