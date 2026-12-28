@@ -128,7 +128,7 @@ async fn check_projector_sources(platform: &Platform, config: &Config) -> Result
 
 /// Open on the TVs, and only there. If it is missing, the check offers to open it.
 async fn check_projector(platform: &Platform, config: &Config) -> (Result<String>, Option<CheckFix>) {
-    let context = Context { platform: platform.clone(), config: config.clone(), assignees: vec![] };
+    let context = Context::new(platform.clone(), config.clone(), vec![]);
     let found = match context.projectors().await {
         Ok((_, found)) => found,
         Err(error) => return (Err(error), None),

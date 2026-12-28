@@ -1636,14 +1636,106 @@ async fn somebody_out_of_sight_is_not_taken_for_gone() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn somebody_who_left_is_fine_when_the_whole_list_is_in_sight() {
+async fn somebody_who_left_leaves_a_notice_when_the_whole_list_is_in_sight() {
+    for action in [Action::EndAssignment, Action::EndZoom, Action::Restore] {
+        let lab = Lab::new();
+        lab.go_to(Mode::AssignmentLive).await;
+        leave(&lab, &["jose"]);
+        lab.run(action).await;
+        assert!(matches!(lab.state(), AppState::Idle | AppState::ZoomEnded), "{action:?}: {:?}", lab.state());
+        let task = "JOSÉ RAMÍREZ ya no aparece en Zoom con ese nombre. Revisa que no siga destacado.";
+        let snapshot = lab.engine.snapshot();
+        assert_eq!(snapshot.zoom_task.as_deref(), Some(task), "{action:?}");
+        assert_eq!(snapshot.log.iter().filter(|entry| entry.text == task).count(), 1);
+
+        // The next button does not hide it.
+        lab.run(Action::PutSpeaker).await;
+        assert_eq!(lab.engine.snapshot().zoom_task.as_deref(), Some(task));
+        lab.engine.confirm_zoom_task();
+        let snapshot = lab.engine.snapshot();
+        assert_eq!(snapshot.zoom_task, None);
+        assert_eq!(snapshot.log[0].text, format!("Confirmado a mano. {task}"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_notice_names_everybody_who_left() {
     let lab = Lab::new();
     lab.go_to(Mode::AssignmentLive).await;
-    let mut people = lab.system.simulator_state().participants;
-    people.retain(|person| person.id != "jose");
-    lab.system.set_participants(people);
+    leave(&lab, &["jose", "maria"]);
     lab.run(Action::EndAssignment).await;
-    assert_eq!(lab.state(), AppState::Idle);
+    let task = lab.engine.snapshot().zoom_task.unwrap();
+    assert!(task.starts_with("JOSÉ RAMÍREZ y Hna. María Torres ya no aparecen en Zoom con esos nombres."), "{task}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_who_left_is_not_forgotten_if_another_step_fails() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    leave(&lab, &["jose"]);
+    // Two changes in OBS and two in Zoom go well.
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 4 }) });
+    lab.run(Action::EndZoom).await;
+    let AppState::Error { step, .. } = lab.state() else { panic!("it should fail") };
+    assert_eq!(step, "Regresar OBS a la escena de la cámara");
+    assert!(lab.engine.snapshot().zoom_task.unwrap().contains("JOSÉ RAMÍREZ"));
+    lab.run(Action::ConfirmManual).await;
+    assert!(lab.engine.snapshot().zoom_task.unwrap().contains("JOSÉ RAMÍREZ"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_is_missed_when_everybody_is_there() {
+    for action in [Action::EndAssignment, Action::EndZoom, Action::Restore] {
+        let lab = Lab::new();
+        lab.go_to(Mode::AssignmentLive).await;
+        lab.camera("jose", false);
+        lab.run(action).await;
+        assert!(lab.system.spotlighted().is_empty());
+        assert_eq!(lab.engine.snapshot().zoom_task, None, "{action:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn to_end_something_the_tvs_go_first() {
+    for action in [Action::EndAssignment, Action::EndZoom, Action::Restore] {
+        let lab = Lab::new();
+        lab.go_to(Mode::AssignmentLive).await;
+        lab.system.set_in_sight(1);
+        lab.system.break_wheel();
+        lab.run(action).await;
+        assert!(matches!(lab.state(), AppState::Error { .. }));
+        assert_eq!(lab.on_tv(), SHOWS_JW, "{action:?}: Zoom failed, and the TVs were already fine");
+    }
+    // Then Zoom, before anything else.
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    lab.run(Action::EndZoom).await;
+    let log: Vec<String> = lab.engine.snapshot().log.into_iter().take(5).map(|entry| entry.text).rev().collect();
+    assert_eq!(
+        log,
+        [
+            "Mostrar JW Library en las teles",
+            "Quitar los destacados en Zoom",
+            "Regresar OBS a la escena de la cámara",
+            "Cerrar el proyector de OBS",
+            "Dejar encima la ventana de JW Library en las teles"
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_spotlight_is_removed_without_asking_first() {
+    let (lab, calls) = watched_lab();
+    lab.go_to(Mode::AssignmentLive).await;
+    calls.lock().unwrap().clear();
+    lab.run(Action::EndAssignment).await;
+    assert_eq!(*calls.lock().unwrap(), ["remove jose", "remove maria", "ask jose", "ask maria"]);
+}
+
+fn leave(lab: &Lab, ids: &[&str]) {
+    let mut people = lab.system.simulator_state().participants;
+    people.retain(|person| !ids.contains(&person.id.as_str()));
+    lab.system.set_participants(people);
 }
 
 async fn wait_seconds(lab: &Lab, seconds: u64) {
@@ -2369,6 +2461,8 @@ struct SlowZoom {
     zoom: Arc<dyn crate::platform::ZoomController>,
     took: Duration,
     reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// What was asked or removed, and whose.
+    calls: Arc<Mutex<Vec<String>>>,
 }
 
 type Answer<T> = Result<T, crate::platform::PlatformError>;
@@ -2387,6 +2481,7 @@ impl crate::platform::ZoomController for SlowZoom {
         self.zoom.search(config, wanted).await
     }
     async fn spotlighted(&self, config: &Config, id: &str) -> Answer<bool> {
+        self.calls.lock().unwrap().push(format!("ask {id}"));
         self.zoom.spotlighted(config, id).await
     }
     async fn spotlight(&self, config: &Config, id: &str) -> Answer<()> {
@@ -2396,6 +2491,7 @@ impl crate::platform::ZoomController for SlowZoom {
         self.zoom.add_spotlight(config, id).await
     }
     async fn remove_spotlight(&self, config: &Config, id: &str) -> Answer<()> {
+        self.calls.lock().unwrap().push(format!("remove {id}"));
         self.zoom.remove_spotlight(config, id).await
     }
 }
@@ -2406,9 +2502,21 @@ fn slow_lab(took: Duration) -> (Lab, impl Fn() -> usize) {
     let counter = reads.clone();
     let lab = Lab::with_platform(Config::simulated(), |platform| {
         let zoom = platform.zoom.clone().unwrap();
-        Platform { zoom: Some(Arc::new(SlowZoom { zoom, took, reads: counter })), ..platform }
+        Platform { zoom: Some(Arc::new(SlowZoom { zoom, took, reads: counter, calls: Arc::default() })), ..platform }
     });
     (lab, move || reads.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A lab that keeps the menus that are opened to look for a spotlight or to remove it.
+fn watched_lab() -> (Lab, Arc<Mutex<Vec<String>>>) {
+    let calls = Arc::<Mutex<Vec<String>>>::default();
+    let kept = calls.clone();
+    let lab = Lab::with_platform(Config::simulated(), |platform| {
+        let zoom = platform.zoom.clone().unwrap();
+        let watched = SlowZoom { zoom, took: Duration::ZERO, reads: Arc::default(), calls: kept };
+        Platform { zoom: Some(Arc::new(watched)), ..platform }
+    });
+    (lab, calls)
 }
 
 #[tokio::test(start_paused = true)]

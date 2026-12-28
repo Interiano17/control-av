@@ -1,7 +1,7 @@
 //! The steps behind each button. A step acts and then checks that it really worked.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::time::{sleep, timeout, Instant};
@@ -47,12 +47,12 @@ pub fn steps(action: Action, people: usize) -> Vec<Step> {
             steps.extend([OpenProjector, ShowOnTv(Assignment)]);
             steps
         }
-        Action::EndAssignment => vec![Step::UnspotlightAssignees, OpenProjector, ShowOnTv(JwLibrary)],
-        // The TVs go first: they are what everybody is looking at.
+        // To end something the TVs go first: they are what everybody is looking at.
+        Action::EndAssignment => vec![OpenProjector, ShowOnTv(JwLibrary), Step::UnspotlightAssignees],
         Action::Restore => vec![OpenProjector, ShowOnTv(JwLibrary), Step::UnspotlightAll, Step::WebcamScene],
         // Closing the projector leaves visible whatever is below it, maybe the second Zoom window.
         Action::EndZoom => {
-            vec![Step::UnspotlightAll, Step::WebcamScene, ShowOnTv(JwLibrary), Step::CloseProjector, Step::RaiseJwMedia]
+            vec![ShowOnTv(JwLibrary), Step::UnspotlightAll, Step::WebcamScene, Step::CloseProjector, Step::RaiseJwMedia]
         }
         Action::PrepareAssignment | Action::CancelAssignment | Action::ConfirmManual | Action::ConfirmNormal => vec![],
     }
@@ -92,6 +92,8 @@ pub struct Context {
     pub platform: Platform,
     pub config: Config,
     pub assignees: Vec<Candidate>,
+    /// Who was not in the meeting when checking that nobody was spotlighted.
+    gone: Arc<Mutex<Vec<String>>>,
 }
 
 /// Projectors of OBS at one moment.
@@ -135,11 +137,11 @@ impl Step {
     /// What to do in Zoom when the app does not control it, or `None` if this step is not about Zoom.
     pub fn zoom_task(self) -> Option<&'static str> {
         match self {
-            Step::SpotlightOwn => Some("destaca nuestra cámara."),
-            Step::UnspotlightOwn => Some("quita el destacado de nuestra cámara."),
-            Step::SpotlightAssignee(_) => Some("destaca a quienes participan."),
+            Step::SpotlightOwn => Some("Falta en Zoom: destaca nuestra cámara."),
+            Step::UnspotlightOwn => Some("Falta en Zoom: quita el destacado de nuestra cámara."),
+            Step::SpotlightAssignee(_) => Some("Falta en Zoom: destaca a quienes participan."),
             Step::UnspotlightAssignees | Step::UnspotlightAll => {
-                Some("si alguien sigue destacado, quítale el destacado.")
+                Some("Falta en Zoom: si alguien sigue destacado, quítale el destacado.")
             }
             Step::OpenProjector
             | Step::ShowOnTv(_)
@@ -279,6 +281,27 @@ pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
 }
 
 impl Context {
+    pub fn new(platform: Platform, config: Config, assignees: Vec<Candidate>) -> Self {
+        Self { platform, config, assignees, gone: Arc::default() }
+    }
+
+    fn gone(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.gone.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What to look at in Zoom because somebody was not there to remove their spotlight. Only once.
+    pub fn take_gone_task(&self) -> Option<String> {
+        let gone = std::mem::take(&mut *self.gone());
+        match gone.as_slice() {
+            [] => None,
+            [name] => Some(format!("{name} ya no aparece en Zoom con ese nombre. Revisa que no siga destacado.")),
+            names => Some(format!(
+                "{} ya no aparecen en Zoom con esos nombres. Revisa que no sigan destacados.",
+                names.join(" y ")
+            )),
+        }
+    }
+
     fn zoom(&self) -> Result<&Arc<dyn ZoomController>> {
         zoom_of(&self.platform)
     }
@@ -486,36 +509,37 @@ impl Context {
         Ok(people)
     }
 
-    /// Whether that person is spotlighted. The list does not say it, so their menu is asked. Somebody
-    /// who already left has no spotlight, but only the whole list says that: if it could not be
-    /// seen, it is an error.
-    async fn is_spotlighted(&self, person: &Candidate) -> Result<bool> {
-        match self.zoom()?.spotlighted(&self.config, &person.id).await {
-            Err(PlatformError::ParticipantNotFound(_)) => Ok(false),
-            Err(PlatformError::ParticipantOutOfSight(_)) => {
-                Err(PlatformError::ParticipantOutOfSight(person.name.clone()))
-            }
-            answer => answer,
-        }
-    }
-
-    /// Removes the spotlights that are still on. Ones already removed by hand are fine.
+    /// Removes the spotlights without asking first who has one: their menu would open twice. With nothing
+    /// to remove, Zoom does nothing.
     async fn unspotlight(&self, whose: Whose) -> Result<()> {
         for person in self.people(whose).await? {
-            if self.is_spotlighted(&person).await? {
-                self.zoom()?.remove_spotlight(&self.config, &person.id).await?;
-            }
+            if_there(&person, self.zoom()?.remove_spotlight(&self.config, &person.id).await)?;
         }
         Ok(())
     }
 
+    /// The list does not say who is spotlighted, so their menus are asked.
     async fn none_spotlighted(&self, whose: Whose) -> Result<bool> {
+        let mut gone = vec![];
         for person in self.people(whose).await? {
-            if self.is_spotlighted(&person).await? {
-                return Ok(false);
+            match if_there(&person, self.zoom()?.spotlighted(&self.config, &person.id).await)? {
+                Some(true) => return Ok(false),
+                Some(false) => {}
+                None => gone.push(person.name),
             }
         }
+        *self.gone() = gone;
         Ok(true)
+    }
+}
+
+/// `None` if that person is not in the meeting with that name. Only the whole list says that: if it could
+/// not be seen, it is an error.
+fn if_there<T>(person: &Candidate, answer: Result<T>) -> Result<Option<T>> {
+    match answer {
+        Err(PlatformError::ParticipantNotFound(_)) => Ok(None),
+        Err(PlatformError::ParticipantOutOfSight(_)) => Err(PlatformError::ParticipantOutOfSight(person.name.clone())),
+        answer => answer.map(Some),
     }
 }
 

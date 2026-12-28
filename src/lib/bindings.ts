@@ -349,7 +349,10 @@ export type Snapshot = {
 	/**  Why the file of what is going on could not be saved or deleted. It blocks nothing. */
 	sessionProblem?: string | null,
 	update?: UpdateOffer | null,
-	/**  What is left to do in Zoom, when the app does not control it. It blocks nothing. */
+	/**
+	 *  What is left to do or to look at in Zoom, because the app does not control it or did not find
+	 *  somebody. It blocks nothing.
+	 */
 	zoomTask?: string | null,
 	/**  The app was asked to close with the projector open: "¿Cerrar el proyector…?". */
 	closeQuestion: boolean,

@@ -4,8 +4,8 @@
   let { app, task }: { app: App; task: string } = $props();
 </script>
 
-<section aria-label="Falta en Zoom">
-  <p role="status"><strong>Falta en Zoom:</strong> {task}</p>
+<section aria-label="Pendiente en Zoom">
+  <p role="status">{task}</p>
   <button onclick={app.confirmZoomTask}>Listo, ya lo hice</button>
 </section>
 

@@ -316,7 +316,7 @@ test("the trial app on Windows says that it also controls Zoom", async () => {
 
 test("what is left in Zoom is shown until confirmed, without blocking", async () => {
   const calls = await open(
-    { ...realObs, state: { kind: "imageShown" }, allowed: ["hideImage", "restore"], zoomTask: "destaca nuestra cámara." },
+    { ...realObs, state: { kind: "imageShown" }, allowed: ["hideImage", "restore"], zoomTask: "Falta en Zoom: destaca nuestra cámara." },
     { confirmZoomTask: () => undefined },
   );
   expect(screen.getByText(/destaca nuestra cámara/)).toBeInTheDocument();

@@ -86,7 +86,8 @@ pub struct Snapshot {
     /// Why the file of what is going on could not be saved or deleted. It blocks nothing.
     pub session_problem: Option<String>,
     pub update: Option<UpdateOffer>,
-    /// What is left to do in Zoom, when the app does not control it. It blocks nothing.
+    /// What is left to do or to look at in Zoom, because the app does not control it or did not find
+    /// somebody. It blocks nothing.
     pub zoom_task: Option<String>,
     /// The app was asked to close with the projector open: "¿Cerrar el proyector…?".
     pub close_question: bool,
@@ -370,7 +371,7 @@ impl Engine {
                 Action::StartAssignment => inner.assignees().unwrap_or_default(),
                 _ => inner.live.clone(),
             };
-            let context = Context { platform: self.platform.clone(), config: inner.config.clone(), assignees };
+            let context = Context::new(self.platform.clone(), inner.config.clone(), assignees);
             // What the volunteer does in Zoom goes last, once the TVs and OBS are in place.
             let (by_hand, plan): (Vec<Step>, Vec<Step>) = steps(action, context.assignees.len())
                 .into_iter()
@@ -439,6 +440,11 @@ impl Engine {
             }
             let mut inner = self.inner();
             inner.add_log(LogLevel::Ok, &labels[index]);
+            // Now, so it is not lost if another step fails.
+            if let Some(task) = context.take_gone_task() {
+                inner.add_log(LogLevel::Info, &task);
+                inner.zoom_task = Some(task);
+            }
             if let Err(problem) = window {
                 let problem = TvProblem::empty(&problem);
                 inner.add_log(LogLevel::Error, &problem.text);
@@ -497,7 +503,7 @@ impl Engine {
         {
             let mut inner = self.inner();
             if let Some(task) = inner.zoom_task.take() {
-                inner.add_log(LogLevel::Info, format!("Confirmado a mano en Zoom: {task}"));
+                inner.add_log(LogLevel::Info, format!("Confirmado a mano. {task}"));
             }
         }
         self.emit();
@@ -685,7 +691,7 @@ impl Engine {
     }
 
     fn context(&self, config: Config) -> Context {
-        Context { platform: self.platform.clone(), config, assignees: vec![] }
+        Context::new(self.platform.clone(), config, vec![])
     }
 
     /// "Abrir proyector" in "Revisar sistema" and in the warning about the TVs. Only when it is missing, like
