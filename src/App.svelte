@@ -48,6 +48,9 @@
         <button onclick={() => (app.notice = null)}>Cerrar aviso</button>
       </div>
     {/if}
+    {#if snapshot?.closing}
+      <div class="notice" role="status">La app se cerrará al terminar esta acción.</div>
+    {/if}
     {#if snapshot?.warning}
       <div class="notice" role="status">{snapshot.warning}</div>
     {/if}

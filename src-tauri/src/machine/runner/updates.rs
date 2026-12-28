@@ -33,7 +33,7 @@ pub(super) struct PendingUpdate {
 
 impl Inner {
     fn update_block(&self) -> Option<String> {
-        if self.running.is_some() {
+        if self.occupied() {
             return Some("Espera a que termine la acción en curso.".into());
         }
         if self.state != AppState::Idle {

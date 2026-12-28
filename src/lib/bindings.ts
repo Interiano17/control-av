@@ -356,6 +356,8 @@ export type Snapshot = {
 	zoomTask?: string | null,
 	/**  The app was asked to close with the projector open: "¿Cerrar el proyector…?". */
 	closeQuestion: boolean,
+	/**  The app will close when the running action ends. */
+	closing: boolean,
 	sources: Sources,
 	/**  This is the trial app, which has some options of its own. */
 	trial: boolean,

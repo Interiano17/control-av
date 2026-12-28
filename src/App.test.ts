@@ -29,6 +29,7 @@ const base: Snapshot = {
   sessionProblem: null,
   zoomTask: null,
   closeQuestion: false,
+  closing: false,
   sources: { obs: "simulated", displays: "simulated", windows: "simulated", zoom: "simulated" },
   trial: false,
 };
@@ -720,6 +721,14 @@ test("closing with the projector open asks, and the answer goes to Rust", async 
   ]);
   await events.snapshotChanged.emit(base);
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("while an action ends, it says that the app will close", async () => {
+  const running = { label: "Quitar los destacados en Zoom", number: 2, total: 5 };
+  await open({ running, closing: true, allowed: [] });
+  expect(screen.getByText("La app se cerrará al terminar esta acción.")).toBeInTheDocument();
+  await events.snapshotChanged.emit({ ...base, running });
+  await waitFor(() => expect(screen.queryByText(/La app se cerrará/)).not.toBeInTheDocument());
 });
 
 test("the system check can open the projector, and then looks again", async () => {

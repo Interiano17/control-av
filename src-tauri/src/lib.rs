@@ -76,7 +76,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(ipc.invoke_handler())
         .on_window_event(|window, event| {
-            // With the projector open the volunteer decides. `answer_close` closes the app afterwards.
+            // An action in progress ends first, and with the projector open the volunteer decides.
+            // `answer_close` closes the app afterwards.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let (app, engine) = (window.app_handle().clone(), window.state::<Arc<Engine>>().inner().clone());

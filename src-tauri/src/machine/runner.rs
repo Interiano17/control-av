@@ -91,6 +91,8 @@ pub struct Snapshot {
     pub zoom_task: Option<String>,
     /// The app was asked to close with the projector open: "¿Cerrar el proyector…?".
     pub close_question: bool,
+    /// The app will close when the running action ends.
+    pub closing: bool,
     pub sources: Sources,
     /// This is the trial app, which has some options of its own.
     pub trial: bool,
@@ -135,6 +137,8 @@ struct Inner {
     zoom_by_hand: bool,
     zoom_task: Option<String>,
     close_question: bool,
+    /// The app was asked to close, and it is waiting for the running action or looking at the projector.
+    closing: bool,
     /// The volunteer already decided to close. Closing the app must not ask again.
     leaving: bool,
 }
@@ -145,6 +149,8 @@ pub enum Closing {
     Now,
     /// The interface asks first, because the projector is open.
     Ask,
+    /// There is something to read first, or it is already closing.
+    Stay,
 }
 
 /// The answer to "¿Cerrar el proyector y dejar JW Library en las teles?".
@@ -171,6 +177,8 @@ pub struct Engine {
     roster: tokio::sync::Mutex<Option<Roster>>,
     /// A button was pressed, so whatever was moving the list of Zoom stops.
     interrupt: tokio::sync::Notify,
+    /// What the interface shows changed.
+    changed: tokio::sync::Notify,
     /// Held while looking at the TVs.
     watching: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
@@ -179,9 +187,22 @@ pub struct Engine {
 }
 
 impl Inner {
-    /// A sequence is running, or the app is about to close to update itself.
+    /// Something is running, or the app is about to close.
+    fn occupied(&self) -> bool {
+        self.running.is_some() || self.closing || self.leaving
+    }
+
+    /// What was running ended. If it failed, the app does not close, to show what was left.
+    fn end_running(&mut self, went_well: bool) {
+        self.running = None;
+        if !went_well {
+            self.closing = false;
+        }
+    }
+
+    /// Nothing can start now, also when the app is about to close to update itself.
     fn busy(&self) -> bool {
-        self.running.is_some() || self.update.as_ref().is_some_and(|update| update.stage == UpdateStage::Installing)
+        self.occupied() || self.update.as_ref().is_some_and(|update| update.stage == UpdateStage::Installing)
     }
 
     fn can(&self, action: Action) -> bool {
@@ -252,6 +273,7 @@ impl Engine {
             naming: tokio::sync::Mutex::default(),
             roster: tokio::sync::Mutex::default(),
             interrupt: tokio::sync::Notify::new(),
+            changed: tokio::sync::Notify::new(),
             watching: tokio::sync::Mutex::default(),
             inner: Mutex::new(Inner {
                 names_lost: state == AppState::Interrupted { session: None },
@@ -283,6 +305,7 @@ impl Engine {
                 zoom_by_hand,
                 zoom_task: None,
                 close_question: false,
+                closing: false,
                 leaving: false,
             }),
             emitting: Mutex::new(()),
@@ -324,6 +347,7 @@ impl Engine {
             update: inner.update_offer(),
             zoom_task: inner.zoom_task.clone(),
             close_question: inner.close_question,
+            closing: inner.closing && inner.running.is_some(),
             sources: self.platform.sources,
             trial: self.platform.trial,
         }
@@ -333,6 +357,7 @@ impl Engine {
     fn emit(&self) {
         let _order = self.emitting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         (self.notify)(self.snapshot());
+        self.changed.notify_waiters();
     }
 
     /// Runs a button. `Err` means it did not start, because it does not apply or its window is missing. A
@@ -454,7 +479,7 @@ impl Engine {
 
         {
             let mut inner = self.inner();
-            inner.running = None;
+            inner.end_running(true);
             inner.state = target.into();
             if let Some(task) = by_hand.iter().find_map(|step| step.zoom_task()) {
                 inner.zoom_task = Some(task.into());
@@ -481,7 +506,7 @@ impl Engine {
         let label = action.label();
         {
             let mut inner = self.inner();
-            inner.running = None;
+            inner.end_running(false);
             inner.add_log(LogLevel::Error, format!("No empezó: {label}. {problem}"));
         }
         self.emit();
@@ -491,7 +516,7 @@ impl Engine {
     fn fail(&self, target: Mode, remaining: Vec<String>, message: String) {
         let mut inner = self.inner();
         let step = remaining.first().cloned().unwrap_or_default();
-        inner.running = None;
+        inner.end_running(false);
         inner.add_log(LogLevel::Error, format!("Falló: {step}. {message}"));
         inner.state = AppState::Error { step, message, remaining, target };
         drop(inner);
@@ -713,7 +738,7 @@ impl Engine {
         let result = run_guarded(step, &context).await;
         {
             let mut inner = self.inner();
-            inner.running = None;
+            inner.end_running(result.is_ok());
             match &result {
                 Ok(()) => inner.add_log(LogLevel::Ok, label),
                 Err(message) => inner.add_log(LogLevel::Error, format!("Falló: {label}. {message}")),
@@ -725,36 +750,92 @@ impl Engine {
         result
     }
 
-    /// Somebody closed the window. With the projector open on the TVs the volunteer decides; if
-    /// that cannot be known, nothing is closed anyway, so the app just closes.
+    /// Somebody closed the window. An action in progress ends first. With the projector open on the TVs the
+    /// volunteer decides; if that cannot be known, nothing is closed anyway, so the app just closes.
     pub async fn request_close(&self) -> Closing {
-        if self.inner().leaving {
-            return Closing::Now;
+        {
+            let mut inner = self.inner();
+            if inner.leaving {
+                return Closing::Now;
+            }
+            if inner.closing {
+                return Closing::Stay;
+            }
+            inner.closing = true;
+        }
+        if !self.wait_to_close().await {
+            return Closing::Stay;
         }
         let context = self.context(self.config());
         let open = within(READ_LIMIT, context.projectors()).await.is_ok_and(|(_, found)| !found.on_tv.is_empty());
-        if !open {
-            return Closing::Now;
+        {
+            let mut inner = self.inner();
+            inner.closing = false;
+            inner.leaving = !open;
+            inner.close_question = open;
         }
-        self.inner().close_question = true;
         self.emit();
-        Closing::Ask
+        if open {
+            Closing::Ask
+        } else {
+            Closing::Now
+        }
     }
 
     /// Returns whether the app may close now. After a failed step it stays open to show which one.
     pub async fn answer_close(&self, answer: CloseAnswer) -> Result<bool, String> {
-        self.inner().close_question = false;
-        self.emit();
-        let leave = match answer {
-            CloseAnswer::Cancel => false,
-            CloseAnswer::LeaveOpen => true,
-            CloseAnswer::EndZoom => {
-                self.run(Action::EndZoom).await?;
-                !matches!(self.inner().state, AppState::Error { .. })
+        {
+            let mut inner = self.inner();
+            if inner.closing || inner.leaving {
+                return Ok(false);
             }
-        };
-        self.inner().leaving = leave;
-        Ok(leave)
+            inner.close_question = false;
+            inner.closing = answer != CloseAnswer::Cancel;
+        }
+        self.emit();
+        // A shortcut may have started something while the question was there.
+        if answer == CloseAnswer::Cancel || !self.wait_to_close().await {
+            return Ok(false);
+        }
+        if answer == CloseAnswer::EndZoom {
+            // Only for this button.
+            self.inner().closing = false;
+            self.run_with(Action::EndZoom, |inner| inner.closing = true).await?;
+            if !self.nothing_to_read() {
+                return Ok(false);
+            }
+        }
+        self.inner().leaving = true;
+        Ok(true)
+    }
+
+    /// Lets the running action end. `false` if there is something to read, so the app does not close.
+    async fn wait_to_close(&self) -> bool {
+        if self.inner().running.is_none() {
+            return true;
+        }
+        self.emit();
+        loop {
+            let changed = self.changed.notified();
+            if self.inner().running.is_none() {
+                return self.nothing_to_read();
+            }
+            changed.await;
+        }
+    }
+
+    /// Whether the action that ended lets the app close. A step that failed already said that it does not.
+    fn nothing_to_read(&self) -> bool {
+        {
+            let mut inner = self.inner();
+            if !inner.closing || inner.zoom_task.is_none() {
+                return inner.closing;
+            }
+            inner.closing = false;
+            inner.add_log(LogLevel::Info, "La app sigue abierta para que leas lo que falta revisar en Zoom");
+        }
+        self.emit();
+        false
     }
 
     /// The screens to show in Settings.

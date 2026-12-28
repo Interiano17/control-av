@@ -619,6 +619,15 @@ async fn an_update_never_interrupts_an_action() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_update_is_not_installed_while_the_app_closes() {
+    let lab = lab_with_update().await;
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    assert_eq!(lab.engine.answer_close(CloseAnswer::LeaveOpen).await, Ok(true));
+    assert!(lab.engine.install_update().await.is_err());
+    assert!(update_changes(&lab).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_happens_during_the_download_stops_the_installation() {
     let lab = lab_with_update().await;
     let start_speech = async {
@@ -1321,7 +1330,7 @@ async fn ending_zoom_leaves_jw_library_without_the_projector() {
     let closed: Vec<_> = changes.iter().filter(|change| change.what == "close_projector").collect();
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].displays, [4]);
-    assert_eq!(lab.engine.snapshot().allowed, [Action::PutSpeaker, Action::PrepareAssignment]);
+    assert_eq!(lab.engine.snapshot().allowed, [Action::PutSpeaker, Action::PrepareAssignment, Action::EndZoom]);
 
     // Zoom may be needed again: the projector comes back on the TVs, by their place and not their number.
     lab.run(Action::PutSpeaker).await;
@@ -1426,8 +1435,6 @@ async fn the_system_check_reads_what_each_zoom_capture_looks_for() {
 
 #[tokio::test(start_paused = true)]
 async fn closing_the_app_with_the_projector_open_asks_first() {
-    use super::{CloseAnswer, Closing};
-
     let lab = Lab::new();
     lab.go_to(Mode::SpeakerOnTv).await;
     assert_eq!(lab.engine.request_close().await, Closing::Ask);
@@ -1453,6 +1460,162 @@ async fn closing_the_app_with_the_projector_open_asks_first() {
     assert_eq!(lab.engine.answer_close(CloseAnswer::LeaveOpen).await, Ok(true));
     assert_eq!(lab.engine.request_close().await, Closing::Now);
     assert!(lab.system.take_changes().is_empty(), "nothing without asking");
+}
+
+/// Presses a button and closes the window of the app while it runs.
+async fn close_during(lab: &Lab, action: Action) -> Closing {
+    let closing = async {
+        assert!(lab.engine.snapshot().running.is_some());
+        let closing = lab.engine.request_close().await;
+        assert_eq!(lab.engine.snapshot().running, None, "it waits");
+        closing
+    };
+    tokio::join!(lab.engine.run(action), closing).1
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_waits_for_the_action_in_progress() {
+    // With the projector open it asks, but later.
+    let lab = Lab::new();
+    assert_eq!(close_during(&lab, Action::PutSpeaker).await, Closing::Ask);
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
+    let seen = lab.seen.lock().unwrap().clone();
+    assert!(seen.iter().any(|snapshot| snapshot.closing));
+    assert!(seen.iter().all(|snapshot| !(snapshot.running.is_some() && snapshot.close_question)), "one at a time");
+    let snapshot = lab.engine.snapshot();
+    assert!(snapshot.close_question && !snapshot.closing);
+
+    let lab = Lab::new();
+    assert_eq!(close_during(&lab, Action::EndZoom).await, Closing::Now);
+    lab.assert_zoom_ended();
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_starts_once_the_app_is_closing() {
+    async fn nothing_starts(lab: &Lab) {
+        assert!(lab.engine.snapshot().allowed.is_empty());
+        assert!(lab.engine.run(Action::Restore).await.is_err());
+        assert!(lab.engine.prepare(&["Ana López".into()]).await.is_err());
+        assert!(lab.engine.open_projector().await.is_err());
+        assert!(lab.engine.save_config(Config::simulated()).await.is_err());
+    }
+
+    let lab = Lab::new();
+    let (first, second) = (lab.engine.clone(), lab.engine.clone());
+    let running = tokio::spawn(async move { first.run(Action::EndZoom).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let closing = tokio::spawn(async move { second.request_close().await });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(lab.engine.snapshot().closing);
+    nothing_starts(&lab).await;
+    assert_eq!(lab.engine.request_close().await, Closing::Stay, "it is already closing");
+    assert!(lab.engine.snapshot().closing, "the second time does not wait");
+    assert_eq!(lab.engine.answer_close(CloseAnswer::LeaveOpen).await, Ok(false));
+    assert!(lab.engine.snapshot().closing);
+
+    assert_eq!(closing.await.unwrap(), Closing::Now);
+    running.await.unwrap().unwrap();
+    // Until the app really closes.
+    nothing_starts(&lab).await;
+    assert_eq!(lab.engine.request_close().await, Closing::Now);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_that_fails_keeps_the_app_open() {
+    for (mode, action) in [(Mode::Idle, Action::PutSpeaker), (Mode::SpeakerOnTv, Action::EndZoom)] {
+        let lab = Lab::new();
+        lab.go_to(mode).await;
+        lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+        assert_eq!(close_during(&lab, action).await, Closing::Stay);
+        assert!(matches!(lab.state(), AppState::Error { .. }));
+        let snapshot = lab.engine.snapshot();
+        assert!(!snapshot.close_question && snapshot.allowed.contains(&Action::Restore));
+        // Closing again is a decision, and it does not wait for anything.
+        assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    }
+    // Also if it did not even start, or if it was only to open the projector.
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::JwOpen { on: false });
+    lab.go_to(Mode::SpeakerOnTv).await;
+    assert_eq!(close_during(&lab, Action::ShowImage).await, Closing::Stay);
+    assert!(lab.engine.snapshot().allowed.contains(&Action::EndSpeech));
+
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::ProjectorOpen { on: false });
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    let (opened, closing) = tokio::join!(lab.engine.open_projector(), lab.engine.request_close());
+    assert!(opened.is_err());
+    assert_eq!(closing, Closing::Stay);
+    assert!(lab.engine.snapshot().allowed.contains(&Action::PutSpeaker));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_answer_about_the_projector_also_waits() {
+    for answer in [CloseAnswer::EndZoom, CloseAnswer::LeaveOpen] {
+        for fails in [false, true] {
+            let lab = Lab::new();
+            assert_eq!(lab.engine.request_close().await, Closing::Ask);
+            if fails {
+                lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+            }
+            // With a shortcut, because the question is over the buttons.
+            let (_, leave) = tokio::join!(lab.engine.run(Action::PutSpeaker), lab.engine.answer_close(answer));
+            assert_eq!(leave, Ok(!fails), "{answer:?}");
+            match (fails, answer) {
+                (true, _) => assert!(matches!(lab.state(), AppState::Error { target: Mode::SpeakerOnTv, .. })),
+                (false, CloseAnswer::EndZoom) => lab.assert_zoom_ended(),
+                (false, _) => assert_eq!(lab.state(), AppState::SpeakerOnTv),
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_the_projector_to_leave_says_that_the_app_will_close() {
+    let lab = Lab::new();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    lab.seen.lock().unwrap().clear();
+    assert_eq!(lab.engine.answer_close(CloseAnswer::EndZoom).await, Ok(true));
+    let seen = lab.seen.lock().unwrap().clone();
+    let running: Vec<_> = seen.iter().filter(|snapshot| snapshot.running.is_some()).collect();
+    assert!(!running.is_empty() && running.iter().all(|snapshot| snapshot.closing));
+    let last = seen.last().unwrap();
+    assert!(last.running.is_none() && last.allowed.is_empty(), "no button between the end and closing");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_projector_opened_after_ending_zoom_can_be_closed_to_leave() {
+    let lab = Lab::new();
+    lab.go_to(Mode::ZoomEnded).await;
+    lab.engine.open_projector().await.unwrap();
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    assert_eq!(lab.engine.answer_close(CloseAnswer::EndZoom).await, Ok(true));
+    lab.assert_zoom_ended();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_does_not_close_before_the_notice_about_zoom_can_be_read() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    leave(&lab, &["jose"]);
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
+    assert_eq!(lab.engine.answer_close(CloseAnswer::EndZoom).await, Ok(false));
+    assert_eq!(lab.state(), AppState::ZoomEnded);
+    let snapshot = lab.engine.snapshot();
+    assert!(snapshot.zoom_task.unwrap().contains("JOSÉ RAMÍREZ"));
+    assert!(snapshot.log[0].text.contains("sigue abierta"), "it says why");
+    assert!(snapshot.allowed.contains(&Action::PutSpeaker));
+    // It is there to be read, not to keep the app open.
+    assert_eq!(lab.engine.request_close().await, Closing::Now);
+
+    // The same if it was closed during the button.
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentLive).await;
+    leave(&lab, &["jose"]);
+    assert_eq!(close_during(&lab, Action::EndAssignment).await, Closing::Stay);
+    assert!(lab.engine.snapshot().zoom_task.is_some());
+    assert_eq!(lab.engine.request_close().await, Closing::Ask);
 }
 
 #[tokio::test(start_paused = true)]

@@ -130,7 +130,7 @@ impl Engine {
         .await;
         {
             let mut inner = self.inner();
-            inner.running = None;
+            inner.end_running(result.is_ok());
             match &result {
                 Ok(seen) => inner.add_log(LogLevel::Ok, format!("{label}. {seen}")),
                 Err(message) => inner.add_log(LogLevel::Error, format!("Falló: {label}. {message}")),

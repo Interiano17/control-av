@@ -180,17 +180,19 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] La app lo encuentra y lo marca en verde con la cámara encendida.
 - [ ] Apaga la cámara del teléfono: **Iniciar asignación** se deshabilita. Vuelve a encenderla: se habilita.
 - [ ] **Iniciar asignación:** Zoom destaca al teléfono y el proyector muestra la fuente de la asignación. El estado dice "Asignación en curso".
-- [ ] **Terminar asignación:** Zoom quita el destacado y el proyector muestra JW Library.
+- [ ] **Terminar asignación:** el proyector muestra JW Library **primero**, y después Zoom quita el destacado.
 
 ### 7.2 Dos personas
 - [ ] Escribe los dos nombres y pulsa **Preparar**. Los dos salen en verde.
 - [ ] **Iniciar asignación:** Zoom destaca al primero y **añade** al segundo. Quedan dos destacados.
 - [ ] **Repítelo unas 10 veces en cada orden** (*pendiente*): primero una persona y luego la otra, y después al revés. Anota cuántas veces falla. Si falla alguna, sube las **Pausas en Zoom** en Configuración y repite. Si nunca falla, puedes bajarlas poco a poco.
-- [ ] **Terminar asignación:** quita los dos.
+- [ ] **Terminar asignación:** primero cambian las teles y después quita los dos. Anota cuántos segundos tarda.
 - [ ] Los nombres aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
 - [ ] **Coincidencias dudosas:** si cambias en Zoom el nombre del otro dispositivo para que se parezca al del teléfono, la app pregunta en lugar de elegir sola.
 - [ ] Con **"(iPhone)"** u otro sufijo en el nombre de Zoom, la app lo encuentra igual.
-
+- [ ] **La persona elegida se va:** con dos nombres parecidos, elige a una y sácala de la reunión. La app dice que "ya no aparece en la reunión" y ofrece a la otra con un botón, pero **no la pone sola**. Cuando la primera vuelve a entrar, se marca sola otra vez.
+- [ ] **No se puede leer Zoom al preparar:** con las personas en verde, minimiza el panel de participantes. Sale "No se pudo revisar la lista de Zoom" con la razón, y las personas se quedan como estaban. Unos segundos después, **Iniciar asignación** se deshabilita. Al regresar el panel, el aviso se quita y el botón se habilita.
+- [ ] Deja la asignación preparada unos 2 minutos. Anota si Zoom se siente más lento y cuánto tarda la app en notar que alguien encendió la cámara.
 
 ### 7.3 Qué ventana captura la asignación *(pendiente)*
 - [ ] Con dos destacados y **nadie anclado**, mira qué muestra la **segunda ventana** de Zoom: ¿a los dos? Mira también la principal. Anota cuál conviene para la fuente de la asignación.
@@ -200,15 +202,20 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ## 8. Terminar con Zoom y cerrar la app
 
 - [ ] Con algo en curso (por ejemplo, una imagen mostrada), pulsa **Terminar con Zoom**:
+  - el proyector muestra JW Library;
   - quita los destacados que puso la app;
   - OBS vuelve a la escena de la cámara;
-  - el proyector muestra JW Library y luego **se cierra**;
+  - el proyector **se cierra**;
   - la **ventana multimedia de JW Library queda encima** en el monitor externo, no la segunda ventana de Zoom.
 - [ ] La **ventana principal de OBS no se cerró**.
-- [ ] Después de terminar, solo se puede volver a empezar: **Poner discursante** o **Preparar asignación** vuelven a abrir el proyector.
+- [ ] Después de terminar se puede volver a empezar: **Poner discursante** o **Preparar** vuelven a abrir el proyector.
+- [ ] En "Zoom terminado", abre el proyector desde **Revisar sistema** y pulsa **Terminar con Zoom**: lo cierra otra vez.
 - [ ] **Cerrar la app con el proyector abierto:** pregunta "¿Cerrar el proyector y dejar JW Library en las teles?".
   - "Sí, cerrar el proyector" hace lo mismo que Terminar con Zoom y luego se cierra.
   - "No, dejarlo abierto" se cierra y deja el proyector.
+- [ ] **Cerrar a media acción:** pulsa **Iniciar asignación** y enseguida cierra la app con la X. Dice "La app se cerrará al terminar esta acción", ningún otro botón empieza, y al terminar pregunta por el proyector.
+  - Repítelo con **Terminar con Zoom**: al terminar se cierra sola, sin preguntar, y en Zoom no queda ningún menú abierto.
+  - Provoca un fallo (por ejemplo, cierra OBS a media acción): la app **no se cierra** y muestra qué faltó. Si la cierras otra vez, se cierra o pregunta.
 - [ ] **La app se cierra con algo en curso:** con una asignación de dos en las teles, ciérrala desde el **Administrador de tareas** (Finalizar tarea) y vuelve a abrirla:
   - dice en rojo "La app se cerró durante una asignación con…", con los dos nombres y la hora;
   - no cambia nada en las teles ni en Zoom hasta que pulses un botón;
@@ -221,10 +228,10 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 
 ---
 
-## 9. Errores, Restaurar y "Listo, ya lo hice"
+## 9. Errores, Restaurar y "Ya lo terminé a mano"
 
 - [ ] **OBS cerrado a media sesión:** cierra OBS y pulsa **Poner discursante en las teles**. La app se detiene, dice qué paso falló y muestra lo que falta. El indicador de OBS sale en rojo. Vuelve a abrir OBS: se reconecta solo.
-- [ ] **Terminar a mano:** provoca un fallo, haz a mano lo que la app dice que falta y pulsa **Listo, ya lo hice**. La app sigue en el estado al que iba.
+- [ ] **Terminar a mano:** provoca un fallo, haz a mano lo que la app dice que falta y pulsa **Ya lo terminé a mano**. La app sigue en el estado al que iba.
 - [ ] **Restaurar:** desde un fallo, o en medio de un caso, deja JW Library en las teles, quita los destacados y pone OBS en la escena de la cámara.
 - [ ] **Falta la ventana que se va a mostrar:** la app no cambia nada en las teles, en OBS ni en Zoom, y dice en rojo qué hacer. Al abrir la ventana, espera unos segundos y pulsa otra vez: funciona.
   - **Poner discursante en las teles**, con la segunda ventana de Zoom cerrada (por ejemplo, apagando "Usar monitores duales"), y luego minimizada.
@@ -242,6 +249,9 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **Sin avisos falsos** *(pendiente)*: deja cada caso (discursante, imagen y asignación) unos 5 minutos sin tocar nada. No debe salir ningún aviso. Si sale, anota el texto y si se quitó solo.
 - [ ] **Durante la asignación:** con una asignación de dos en las teles, apaga la cámara del teléfono. En unos 15 segundos dice "Apagó la cámara". Enciéndela y saca al teléfono de la reunión: dice "Ya no aparece en Zoom con ese nombre". La asignación sigue, y **Terminar asignación** funciona.
   - Cierra el panel de participantes: dice que no se pudo comprobar y por qué, y deja lo último que se supo.
+- [ ] **Alguien destacado cambia de nombre:** con una asignación en las teles, cambia en Zoom el nombre del teléfono y pulsa **Terminar asignación**. El botón termina bien y queda el aviso "… ya no aparece en Zoom con ese nombre. Revisa que no siga destacado". Quita el destacado a mano y pulsa **Listo, ya lo hice**.
+  - Repítelo sacando al teléfono de la reunión: sale el mismo aviso, y en Zoom ya no hay nada que quitar.
+  - Repítelo cerrando la app con "Sí, cerrar el proyector": no se cierra todavía, para que se lea el aviso.
 - [ ] **Persona que se fue:** prepara una asignación y saca al teléfono de la reunión antes de iniciarla. La app no destaca a nadie más y lo dice.
 - [ ] **Texto equivocado de Zoom (seguridad):** en **Configuración → Textos de Zoom**, cambia "Quitar destacado" por **"Quitar"** y guarda. Destaca al teléfono y luego pulsa **Quitar destacado** en Probar Zoom. La app **se detiene** y dice que «Quitar» es parte de «Quitar destacado». **El teléfono no sale de la reunión.** Después vuelve a escribir "Quitar destacado".
 

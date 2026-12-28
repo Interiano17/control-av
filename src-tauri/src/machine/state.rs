@@ -121,8 +121,8 @@ impl AppState {
     /// Where an action leads from this state, or `None` if it does not apply.
     pub fn next(&self, action: Action) -> Option<Mode> {
         match (self, action) {
-            // Everything is already as it should be, and restoring would open the projector again.
-            (Self::ZoomEnded, Action::Restore | Action::EndZoom) => None,
+            // Restoring would open the projector again. Ending again closes it if somebody opened it.
+            (Self::ZoomEnded, Action::Restore) => None,
             (_, Action::Restore) => Some(Mode::Idle),
             (_, Action::EndZoom) => Some(Mode::ZoomEnded),
             // Zoom may be needed again. The first step opens the projector.
@@ -162,7 +162,7 @@ mod tests {
             (AppState::ImageShown, vec![HideImage, Restore, EndZoom]),
             (AppState::AssignmentPreparing, vec![CancelAssignment, StartAssignment, Restore, EndZoom]),
             (AppState::AssignmentLive, vec![EndAssignment, Restore, EndZoom]),
-            (AppState::ZoomEnded, vec![PutSpeaker, PrepareAssignment]),
+            (AppState::ZoomEnded, vec![PutSpeaker, PrepareAssignment, EndZoom]),
             (error, vec![Restore, EndZoom, ConfirmManual]),
             (AppState::Interrupted { session: None }, vec![Restore, EndZoom, ConfirmNormal]),
         ];
