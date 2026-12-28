@@ -12,6 +12,13 @@
   const names = $derived([first, second].map((name) => name.trim()).filter(Boolean));
   const byHand = $derived(snapshot.sources.zoom === "byHand");
   const editing = $derived(snapshot.slots.length === 0);
+  const live = $derived(snapshot.state.kind === "assignmentLive");
+  const unknown = $derived(
+    live
+      ? "No se pudo comprobar cómo sigue la asignación. Arriba está lo último que se supo."
+      : "No se pudo revisar la lista de Zoom. Arriba está lo último que se supo. " +
+          "Si sigue así, «Iniciar asignación» no se puede usar.",
+  );
 
   function use([one = "", two = ""]: string[]) {
     first = one;
@@ -70,14 +77,14 @@
         <SlotRow
           {slot}
           waiting={app.can("cancelAssignment")}
-          live={snapshot.state.kind === "assignmentLive"}
+          {live}
           onchoose={(id) => app.choose(index, id)}
         />
       {/each}
     </ul>
     {#if snapshot.peopleProblem}
       <p class="unknown" role="status">
-        No se pudo comprobar cómo sigue la asignación. Arriba está lo último que se supo. {snapshot.peopleProblem}
+        {unknown} {snapshot.peopleProblem}
       </p>
     {/if}
     <div class="pair">

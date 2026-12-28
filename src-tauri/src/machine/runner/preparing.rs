@@ -19,6 +19,9 @@ const READY: Duration = Duration::from_secs(20);
 /// because they may have changed their name.
 const AFTER_CHANGE: Duration = Duration::from_secs(10);
 const ANYWAY: Duration = Duration::from_secs(30);
+/// After reading the panel Zoom rests this many times what it took, within these limits.
+const REST_TIMES: u32 = 4;
+const REST: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(15));
 
 /// Everybody in the meeting, put together from what was seen in different moments.
 #[derive(Debug)]
@@ -64,7 +67,7 @@ impl Roster {
     fn needs_scan(&self, slots: &[Slot], now: Instant) -> bool {
         let (when, total) = self.scanned;
         let wait = if total == self.list.total { ANYWAY } else { AFTER_CHANGE };
-        slots.iter().any(|slot| slot.status == SlotStatus::NotFound) && now - when >= wait
+        slots.iter().any(Slot::is_missing) && now - when >= wait
     }
 
     /// The person of the assignment not seen for the longest time, if it is time to look again.
@@ -82,18 +85,49 @@ impl Roster {
     }
 }
 
+pub struct Reading {
+    /// With the list comes the reason why it could not be brought up to date, if any.
+    pub people: Result<(ParticipantList, Option<PlatformError>), PlatformError>,
+    /// What reading the panel took. Moving the list does not count: that already has its own rests.
+    took: Duration,
+}
+
+impl Reading {
+    /// Until the next one, so that reading does not keep Zoom busy all the time.
+    fn rest(&self) -> Duration {
+        (self.took * REST_TIMES).clamp(REST.0, REST.1)
+    }
+}
+
 /// Who is in the meeting, moving the list of Zoom only if it does not fit in its panel. `who` says how
-/// the people of the assignment are, given who is there. With the list comes the reason why it could not
-/// be brought up to date, if any.
+/// the people of the assignment are, given who is there.
 pub async fn read_people(
     zoom: &dyn ZoomController,
     config: &Config,
     preparation: u64,
     who: &(dyn Fn(&[Participant]) -> Vec<Slot> + Sync),
     known: &mut Option<Roster>,
+) -> Reading {
+    let start = Instant::now();
+    let view = within(READ_LIMIT, zoom.participants(config)).await;
+    let took = start.elapsed();
+    let people = match view {
+        Ok(view) => complete(zoom, config, preparation, view, who, known).await,
+        Err(error) => Err(error),
+    };
+    Reading { people, took }
+}
+
+/// Everybody, given the ones in sight.
+async fn complete(
+    zoom: &dyn ZoomController,
+    config: &Config,
+    preparation: u64,
+    view: ParticipantList,
+    who: &(dyn Fn(&[Participant]) -> Vec<Slot> + Sync),
+    known: &mut Option<Roster>,
 ) -> Result<(ParticipantList, Option<PlatformError>), PlatformError> {
     let limit = READ_LIMIT + config.timing.search();
-    let view = within(READ_LIMIT, zoom.participants(config)).await?;
     if view.complete() {
         *known = None;
         return Ok((view, None));
@@ -128,7 +162,7 @@ pub async fn read_people(
 }
 
 /// The slots of the assignment, given who is in the meeting.
-pub fn slots_for(names: &[String], chosen: &[Option<String>], list: &ParticipantList) -> Vec<Slot> {
+pub fn slots_for(names: &[String], chosen: &[Option<Candidate>], list: &ParticipantList) -> Vec<Slot> {
     let mut slots = resolve(names, chosen, &list.people);
     if !list.complete() {
         doubt_absences(&mut slots);
@@ -147,19 +181,23 @@ impl Engine {
         let Some(zoom) = &self.platform.zoom else { return };
         let (config, names, chosen, preparation) = {
             let inner = self.inner();
-            if inner.running.is_some() || inner.state != AppState::AssignmentPreparing {
+            let early = inner.people_due.is_some_and(|due| Instant::now() < due);
+            if inner.running.is_some() || inner.state != AppState::AssignmentPreparing || early {
                 return;
             }
             (inner.config.clone(), inner.names.clone(), inner.chosen.clone(), inner.preparation)
         };
         let who = |people: &[Participant]| resolve(&names, &chosen, people);
-        // If Zoom cannot be read nobody counts as ready, so the assignment cannot start.
-        let list = tokio::select! {
-            list = read_people(zoom.as_ref(), &config, preparation, &who, &mut roster) => {
-                list.map(|(list, _)| list).unwrap_or_default()
-            }
+        let read = tokio::select! {
+            read = read_people(zoom.as_ref(), &config, preparation, &who, &mut roster) => read,
             () = &mut interrupted => return,
         };
+        let due = Instant::now() + read.rest();
+        let (list, problem) = match read.people {
+            Ok((list, problem)) => (Some(list), problem),
+            Err(error) => (None, Some(error)),
+        };
+        let problem = problem.map(|error| error.to_string());
         let changed = {
             let mut inner = self.inner();
             // The state may have moved on while reading.
@@ -169,11 +207,22 @@ impl Engine {
             {
                 return;
             }
-            let slots = slots_for(&names, &inner.chosen, &list);
-            let changed = inner.slots != slots;
-            inner.slots = slots;
-            inner.people = list;
-            changed
+            // Somebody chosen while reading does not wait.
+            inner.people_due = (inner.chosen == chosen).then_some(due);
+            let before = (inner.slots.clone(), inner.people_problem.clone(), inner.can(Action::StartAssignment));
+            // Without a reading, what was known stays. After the second one the assignment cannot start.
+            if let Some(list) = list {
+                inner.slots = slots_for(&names, &inner.chosen, &list);
+                inner.people = list;
+                inner.people_failures = 0;
+            } else {
+                inner.people_failures += 1;
+            }
+            if let Some(problem) = problem.as_ref().filter(|_| inner.people_problem != problem) {
+                inner.add_log(LogLevel::Error, format!("No se pudo revisar la lista de Zoom. {problem}"));
+            }
+            inner.people_problem = problem;
+            before != (inner.slots.clone(), inner.people_problem.clone(), inner.can(Action::StartAssignment))
         };
         if changed {
             self.emit();

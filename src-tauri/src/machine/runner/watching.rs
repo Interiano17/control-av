@@ -9,8 +9,6 @@ use super::*;
 use crate::names::{follow, SlotStatus};
 use crate::platform::PlatformError;
 
-/// Between two looks at the TVs while the list of Zoom is being read, which may take long.
-const TV_INTERVAL: Duration = Duration::from_secs(2);
 /// A problem must still be there in another look. A window may be missing for a moment.
 const CONFIRM: Duration = Duration::from_millis(1500);
 /// Between two looks at the people of the assignment, when all of them fit in the panel of Zoom.
@@ -164,14 +162,6 @@ impl Engine {
         self.emit();
     }
 
-    /// Never ends. For the time that something else takes.
-    pub(super) async fn keep_watching_tvs(&self) {
-        loop {
-            tokio::time::sleep(TV_INTERVAL).await;
-            self.watch_tvs().await;
-        }
-    }
-
     /// Whether the people of the assignment on the TVs are still there with the camera on. A button
     /// stops it, as while preparing.
     pub(super) async fn watch_people(&self) {
@@ -197,7 +187,7 @@ impl Engine {
         };
         let wait = if roster.is_some() { PEOPLE_APART } else { PEOPLE };
         // Without a reading, what was known stays: nobody left just because Zoom does not answer.
-        let (now, problem) = match read {
+        let (now, problem) = match read.people {
             Ok((list, problem)) => {
                 let mut now = who(&list.people);
                 if !list.complete() {
@@ -251,7 +241,10 @@ impl Inner {
                 self.add_log(LogLevel::Info, format!("La app no puede comprobar la cámara de {name}. {reason}"));
             }
             // Only while preparing.
-            SlotStatus::Searching | SlotStatus::Ambiguous { .. } | SlotStatus::SameAsOther { .. } => {}
+            SlotStatus::Searching
+            | SlotStatus::Ambiguous { .. }
+            | SlotStatus::ChosenGone { .. }
+            | SlotStatus::SameAsOther { .. } => {}
         }
     }
 }

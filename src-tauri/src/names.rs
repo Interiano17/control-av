@@ -51,6 +51,12 @@ pub enum SlotStatus {
     Ambiguous {
         candidates: Vec<Candidate>,
     },
+    /// The person chosen by the volunteer is not in the meeting. Nobody takes their place by themselves.
+    ChosenGone {
+        participant: Candidate,
+        /// The ones there with a similar name, to choose again.
+        candidates: Vec<Candidate>,
+    },
     /// Both names point to the same person.
     SameAsOther {
         participant: Candidate,
@@ -85,11 +91,16 @@ impl Slot {
             _ => None,
         }
     }
+
+    /// Not in the list that was read.
+    pub fn is_missing(&self) -> bool {
+        matches!(self.status, SlotStatus::NotFound | SlotStatus::ChosenGone { .. })
+    }
 }
 
 /// With an incomplete list, nobody can say that a person is not in the meeting.
 pub fn doubt_absences(slots: &mut [Slot]) {
-    for slot in slots.iter_mut().filter(|slot| slot.status == SlotStatus::NotFound) {
+    for slot in slots.iter_mut().filter(|slot| slot.is_missing()) {
         slot.status = SlotStatus::OutOfSight;
     }
 }
@@ -98,6 +109,16 @@ enum Match<'a> {
     None,
     One(&'a Participant),
     Many(Vec<&'a Participant>),
+}
+
+impl Match<'_> {
+    fn candidates(self) -> Vec<Candidate> {
+        match self {
+            Match::None => vec![],
+            Match::One(participant) => vec![participant.into()],
+            Match::Many(list) => list.into_iter().map(Candidate::from).collect(),
+        }
+    }
 }
 
 fn find<'a>(typed: &str, participants: &[&'a Participant]) -> Match<'a> {
@@ -144,28 +165,29 @@ pub fn follow(live: &[Candidate], participants: &[Participant]) -> Vec<Slot> {
     live.iter().map(|person| Slot { name: person.name.clone(), status: status(person) }).collect()
 }
 
-/// Finds who each typed name is. `chosen` holds the ids picked by the volunteer. This laptop is never
+/// Finds who each typed name is. `chosen` holds the people picked by the volunteer. This laptop is never
 /// one of them.
-pub fn resolve(names: &[String], chosen: &[Option<String>], participants: &[Participant]) -> Vec<Slot> {
+pub fn resolve(names: &[String], chosen: &[Option<Candidate>], participants: &[Participant]) -> Vec<Slot> {
     let others: Vec<&Participant> = participants.iter().filter(|participant| !participant.me).collect();
     let mut taken: Vec<String> = Vec::new();
     names
         .iter()
         .enumerate()
         .map(|(index, name)| {
-            let picked = chosen
-                .get(index)
-                .and_then(Option::as_ref)
-                .and_then(|id| others.iter().find(|participant| &participant.id == id));
-            let found = match picked {
-                Some(participant) => Match::One(participant),
+            let found = match chosen.get(index).and_then(Option::as_ref) {
+                Some(person) => match others.iter().find(|participant| participant.id == person.id) {
+                    Some(participant) => Match::One(participant),
+                    None => {
+                        let candidates = find(name, &others).candidates();
+                        let status = SlotStatus::ChosenGone { participant: person.clone(), candidates };
+                        return Slot { name: name.clone(), status };
+                    }
+                },
                 None => find(name, &others),
             };
             let status = match found {
                 Match::None => SlotStatus::NotFound,
-                Match::Many(list) => {
-                    SlotStatus::Ambiguous { candidates: list.into_iter().map(Candidate::from).collect() }
-                }
+                Match::Many(_) => SlotStatus::Ambiguous { candidates: found.candidates() },
                 Match::One(participant) if taken.contains(&participant.id) => {
                     SlotStatus::SameAsOther { participant: participant.into() }
                 }
@@ -238,12 +260,19 @@ mod tests {
     }
 
     #[test]
-    fn the_choice_is_respected_until_that_person_leaves() {
+    fn nobody_takes_the_place_of_the_chosen_person() {
         let names = ["Ana".to_string()];
-        let chosen = [Some("p1".to_string())];
         let list = people(&[("Ana López", true), ("Ana Ruiz", true)]);
+        let (lopez, ruiz) = (Candidate::from(&list[0]), Candidate::from(&list[1]));
+        let chosen = [Some(ruiz.clone())];
         assert!(is_ready(resolve(&names, &chosen, &list).remove(0).status, "p1"));
-        assert!(is_ready(resolve(&names, &chosen, &list[..1]).remove(0).status, "p0"));
+        let gone = |candidates| SlotStatus::ChosenGone { participant: ruiz.clone(), candidates };
+        assert_eq!(resolve(&names, &chosen, &list[..1])[0].status, gone(vec![lopez]));
+        assert_eq!(resolve(&names, &chosen, &[])[0].status, gone(vec![]));
+
+        let mut slots = resolve(&names, &chosen, &list[..1]);
+        doubt_absences(&mut slots);
+        assert_eq!(slots[0].status, SlotStatus::OutOfSight, "maybe they are still there");
     }
 
     #[test]
@@ -261,7 +290,7 @@ mod tests {
         for person in &mut list {
             person.doubt = Some("Hay otro participante con el mismo nombre.".into());
         }
-        let slots = resolve(&["iPhone".into()], &[Some("p1".into())], &list);
+        let slots = resolve(&["iPhone".into()], &[Some(Candidate::from(&list[1]))], &list);
         assert!(matches!(&slots[0].status, SlotStatus::Doubt { reason, .. } if reason.contains("mismo nombre")));
         assert!(slots[0].ready().is_none());
     }

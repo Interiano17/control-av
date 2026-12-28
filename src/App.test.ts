@@ -180,6 +180,36 @@ test("shows each camera and asks who is who", async () => {
   expect(calls.calls[0]).toEqual({ command: "chooseParticipant", args: { slot: 1, participantId: "a2" } });
 });
 
+test("the chosen person who left is named, and nobody takes their place without asking", async () => {
+  const gone = { id: "a2", name: "Ana López García" };
+  const preparing = (candidates: { id: string; name: string }[]): Snapshot => ({
+    ...base,
+    state: { kind: "assignmentPreparing" },
+    allowed: ["cancelAssignment", "restore"],
+    slots: [{ name: "Ana", status: { kind: "chosenGone", participant: gone, candidates } }],
+  });
+  const calls = await open(preparing([{ id: "a1", name: "Ana López" }]), { chooseParticipant: () => null });
+  expect(screen.getByText(/^Ana López García ya no aparece en la reunión\./)).toBeInTheDocument();
+  await fireEvent.click(button("Ana López"));
+  expect(calls.calls[0]).toEqual({ command: "chooseParticipant", args: { slot: 0, participantId: "a1" } });
+
+  await events.snapshotChanged.emit(preparing([]));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Ana López" })).not.toBeInTheDocument());
+  expect(screen.getByText("Ana López García ya no aparece en la reunión. Espera a que vuelva, o cancela y cambia el nombre.")).toBeInTheDocument();
+});
+
+test("while preparing it says why Zoom cannot be read", async () => {
+  await open({
+    state: { kind: "assignmentPreparing" },
+    allowed: ["cancelAssignment", "restore"],
+    slots: [{ name: "José", status: { kind: "ready", participant: { id: "j", name: "José Ramírez" } } }],
+    peopleProblem: "El panel de participantes está cerrado.",
+  });
+  expect(screen.getByText("Cámara encendida")).toBeInTheDocument();
+  expect(screen.getByText(/revisar la lista de Zoom.*El panel de participantes está cerrado/)).toBeInTheDocument();
+  expect(screen.queryByText(/cómo sigue la asignación/)).not.toBeInTheDocument();
+});
+
 test("an update waits for the volunteer to decide", async () => {
   const calls = await open(
     { update: { version: "1.2.0", stage: "available", blocked: null } },

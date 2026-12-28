@@ -240,7 +240,7 @@ async fn case_two_runs_an_assignment_for_two() {
     assert!(lab.engine.run(Action::StartAssignment).await.is_err());
 
     lab.camera("maria", true);
-    lab.engine.refresh().await;
+    wait_seconds(&lab, 2).await;
     assert!(lab.engine.snapshot().allowed.contains(&Action::StartAssignment));
 
     lab.run(Action::StartAssignment).await;
@@ -1666,7 +1666,7 @@ async fn an_assignment_waits_for_somebody_who_cannot_be_seen() {
     assert!(!snapshot.allowed.contains(&Action::StartAssignment));
 
     lab.system.set_in_sight(usize::MAX);
-    lab.engine.refresh().await;
+    wait_seconds(&lab, 2).await;
     assert!(lab.engine.snapshot().allowed.contains(&Action::StartAssignment));
 }
 
@@ -1709,7 +1709,7 @@ async fn somebody_who_joins_later_is_found_out_of_sight() {
     let pedro = Participant { id: "pedro".into(), name: "Pedro Salas".into(), ..people[1].clone() };
     people.push(pedro);
     lab.system.set_participants(people);
-    lab.engine.refresh().await;
+    wait_seconds(&lab, 2).await;
     assert_eq!(lab.engine.snapshot().slots[0].status, crate::names::SlotStatus::OutOfSight, "not looked for yet");
     wait_seconds(&lab, 14).await;
     assert!(lab.engine.snapshot().slots[0].ready().is_some());
@@ -2273,4 +2273,250 @@ async fn the_tvs_are_watched_while_the_list_moves() {
     let _reading = lab.engine.roster.lock().await;
     let _ = tokio::time::timeout(Duration::from_secs(6), lab.engine.refresh()).await;
     assert!(tv_problem(&lab).unwrap().contains("la asignación"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_takes_the_place_of_the_chosen_person() {
+    use crate::names::SlotStatus;
+
+    let lab = Lab::new();
+    for id in ["ana", "ana2"] {
+        lab.camera(id, true);
+    }
+    lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+    assert!(lab.engine.choose(0, "nobody".into()).await.is_err());
+    lab.engine.choose(0, "ana2".into()).await.unwrap();
+    assert!(is_ready(&lab, 0));
+
+    present(&lab, "ana2", false);
+    wait_seconds(&lab, 2).await;
+    let SlotStatus::ChosenGone { participant, candidates } = status(&lab, 0) else { panic!("{:?}", status(&lab, 0)) };
+    assert_eq!(participant.name, "Ana López García");
+    assert_eq!(candidates.iter().map(|person| person.id.as_str()).collect::<Vec<_>>(), ["ana"]);
+    assert!(lab.engine.run(Action::StartAssignment).await.is_err());
+
+    present(&lab, "ana2", true);
+    lab.camera("ana2", true);
+    wait_seconds(&lab, 2).await;
+    assert_eq!(lab.engine.snapshot().slots[0].ready().unwrap().id, "ana2", "back by themselves");
+
+    present(&lab, "ana2", false);
+    wait_seconds(&lab, 2).await;
+    lab.engine.choose(0, "ana".into()).await.unwrap();
+    assert_eq!(lab.engine.snapshot().slots[0].ready().unwrap().id, "ana");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_chosen_person_is_looked_for_in_the_whole_list() {
+    use crate::names::SlotStatus;
+
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.camera("ana2", true);
+    lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+    lab.engine.choose(0, "ana2".into()).await.unwrap();
+    present(&lab, "ana2", false);
+    wait_seconds(&lab, 26).await;
+    assert!(matches!(status(&lab, 0), SlotStatus::ChosenGone { .. }), "{:?}", status(&lab, 0));
+    present(&lab, "ana2", true);
+    wait_seconds(&lab, 2).await;
+    assert_eq!(status(&lab, 0), SlotStatus::OutOfSight, "somebody joined and was not seen");
+    wait_seconds(&lab, 30).await;
+    assert!(is_ready(&lab, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn while_preparing_the_last_known_stays_when_zoom_cannot_be_read() {
+    let lab = lab_in(Mode::AssignmentPreparing).await;
+    let known = lab.engine.snapshot().slots;
+    let can_start = || lab.engine.snapshot().allowed.contains(&Action::StartAssignment);
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    wait_seconds(&lab, 2).await;
+    let snapshot = lab.engine.snapshot();
+    assert_eq!(snapshot.slots, known);
+    assert!(snapshot.people_problem.is_some(), "the reason is there from the first time");
+    assert!(can_start(), "one may be a bad moment");
+    wait_seconds(&lab, 2).await;
+    assert!(!can_start());
+    assert!(lab.engine.run(Action::StartAssignment).await.is_err());
+    wait_seconds(&lab, 10).await;
+    assert_eq!(lab.engine.snapshot().slots, known);
+    assert_eq!(errors(&lab), 1, "once in the log");
+
+    lab.system.simulate(SimulatorChange::InMeeting { on: true });
+    wait_seconds(&lab, 2).await;
+    assert!(can_start());
+    assert_eq!(lab.engine.snapshot().people_problem, None);
+    // They have to be in a row.
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    wait_seconds(&lab, 2).await;
+    assert!(can_start());
+}
+
+#[tokio::test(start_paused = true)]
+async fn preparing_without_zoom_says_why_and_not_that_nobody_is_there() {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::InMeeting { on: false });
+    lab.engine.prepare(&["José Ramírez".into()]).await.unwrap();
+    assert_eq!(status(&lab, 0), crate::names::SlotStatus::Searching);
+    assert!(lab.engine.snapshot().people_problem.is_some());
+    lab.run(Action::CancelAssignment).await;
+    assert_eq!(lab.engine.snapshot().people_problem, None);
+}
+
+/// Reading the panel takes a while, and it counts the times.
+struct SlowZoom {
+    zoom: Arc<dyn crate::platform::ZoomController>,
+    took: Duration,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+type Answer<T> = Result<T, crate::platform::PlatformError>;
+
+#[async_trait::async_trait]
+impl crate::platform::ZoomController for SlowZoom {
+    async fn in_meeting(&self, config: &Config) -> Answer<bool> {
+        self.zoom.in_meeting(config).await
+    }
+    async fn participants(&self, config: &Config) -> Answer<ParticipantList> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(self.took).await;
+        self.zoom.participants(config).await
+    }
+    async fn search(&self, config: &Config, wanted: &crate::platform::zoom_search::Wanted) -> Answer<ParticipantList> {
+        self.zoom.search(config, wanted).await
+    }
+    async fn spotlighted(&self, config: &Config, id: &str) -> Answer<bool> {
+        self.zoom.spotlighted(config, id).await
+    }
+    async fn spotlight(&self, config: &Config, id: &str) -> Answer<()> {
+        self.zoom.spotlight(config, id).await
+    }
+    async fn add_spotlight(&self, config: &Config, id: &str) -> Answer<()> {
+        self.zoom.add_spotlight(config, id).await
+    }
+    async fn remove_spotlight(&self, config: &Config, id: &str) -> Answer<()> {
+        self.zoom.remove_spotlight(config, id).await
+    }
+}
+
+/// A lab where reading the panel takes `took`, and how many times it was read.
+fn slow_lab(took: Duration) -> (Lab, impl Fn() -> usize) {
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = reads.clone();
+    let lab = Lab::with_platform(Config::simulated(), |platform| {
+        let zoom = platform.zoom.clone().unwrap();
+        Platform { zoom: Some(Arc::new(SlowZoom { zoom, took, reads: counter })), ..platform }
+    });
+    (lab, move || reads.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[tokio::test(start_paused = true)]
+async fn zoom_rests_between_two_readings_while_preparing() {
+    // What a reading takes, and until when there is not another one.
+    for (took, rest) in [(100, 2000), (1000, 4000), (3000, 12_000), (4500, 15_000)] {
+        let (lab, reads) = slow_lab(Duration::from_millis(took));
+        lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+        let read = Instant::now();
+        assert_eq!(reads(), 1);
+        while reads() == 1 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            lab.engine.refresh_slots().await;
+        }
+        let rested = read.elapsed() - Duration::from_millis(took);
+        let rest = Duration::from_millis(rest);
+        assert!(
+            rested >= rest - Duration::from_millis(100) && rested <= rest + Duration::from_millis(100),
+            "{rested:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_the_list_does_not_count_for_the_rest() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(1);
+    let start = Instant::now();
+    lab.engine.prepare(&["María Torres".into()]).await.unwrap();
+    assert!(start.elapsed() > Duration::from_millis(600), "the list moved");
+    lab.camera("maria", true);
+    lab.system.set_in_sight(usize::MAX);
+    wait_seconds(&lab, 2).await;
+    assert!(is_ready(&lab, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_and_preparing_do_not_wait_for_the_rest() {
+    let (lab, reads) = slow_lab(Duration::from_secs(3));
+    lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+    lab.engine.refresh().await;
+    assert_eq!(reads(), 1, "resting");
+    lab.engine.choose(0, "ana2".into()).await.unwrap();
+    lab.engine.refresh().await;
+    assert_eq!(reads(), 2);
+    lab.run(Action::CancelAssignment).await;
+    lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+    assert_eq!(reads(), 3);
+
+    // Also when it was chosen in the middle of a reading.
+    lab.engine.choose(0, "ana2".into()).await.unwrap();
+    let engine = lab.engine.clone();
+    let reading = tokio::spawn(async move { engine.refresh().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(reads(), 4);
+    lab.engine.choose(0, "ana".into()).await.unwrap();
+    reading.await.unwrap();
+    lab.engine.refresh().await;
+    assert_eq!(reads(), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_else_is_checked_while_the_list_moves() {
+    let lab = lab_in(Mode::AssignmentPreparing).await;
+    lab.engine.refresh().await;
+    // Reading the list never ends.
+    let _reading = lab.engine.roster.lock().await;
+    let engine = lab.engine.clone();
+    let looking = tokio::spawn(async move { engine.refresh().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let healthy = lab.engine.snapshot().health;
+    assert!(healthy.obs && healthy.displays);
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: true });
+    lab.system.take_changes();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!((renames(&lab), title_problem(&lab)), (1, None));
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    lab.system.simulate(SimulatorChange::TvConnected { on: false });
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let health = lab.engine.snapshot().health;
+    assert!(!health.obs && !health.displays);
+    assert!(!looking.is_finished());
+    looking.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_title_changed_while_the_list_moves_is_always_noted() {
+    // Whenever the reading ends during the look.
+    for moment in (0..300).step_by(10) {
+        let lab = lab_in(Mode::AssignmentPreparing).await;
+        lab.engine.refresh().await;
+        let reading = lab.engine.roster.lock().await;
+        let engine = lab.engine.clone();
+        let looking = tokio::spawn(async move { engine.refresh().await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+        lab.system.simulate(SimulatorChange::SecondWindowOpen { on: true });
+        let naming = async {
+            while lab.engine.naming.try_lock().is_ok() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), naming).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(moment)).await;
+        drop(reading);
+        looking.await.unwrap();
+        let named = lab.engine.snapshot().log.iter().filter(|entry| entry.text.contains("y ahora «")).count();
+        assert_eq!(named, 1, "{moment}");
+    }
 }

@@ -33,6 +33,10 @@ use watching::TvProblem;
 
 const LOG_LIMIT: usize = 100;
 const READ_LIMIT: Duration = Duration::from_secs(5);
+/// Between two looks at everything else while the list of Zoom is being read, which may take long.
+const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+/// Failed readings of Zoom in a row that do not let an assignment start. One may be a bad moment.
+const BLIND: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +81,7 @@ pub struct Snapshot {
     pub jw_title_problem: Option<String>,
     /// Why the TVs may not show what they should. Gone as soon as it is solved.
     pub tv_problem: Option<TvProblem>,
-    /// Why nobody knows how the people of the assignment on the TVs are now. `slots` has the last known.
+    /// Why nobody knows how the people of the assignment are now. `slots` has the last known.
     pub people_problem: Option<String>,
     /// Why the file of what is going on could not be saved or deleted. It blocks nothing.
     pub session_problem: Option<String>,
@@ -95,7 +99,7 @@ struct Inner {
     state: AppState,
     running: Option<RunningStep>,
     names: Vec<String>,
-    chosen: Vec<Option<String>>,
+    chosen: Vec<Option<Candidate>>,
     slots: Vec<Slot>,
     /// Who was in the meeting the last time it was read, while preparing.
     people: ParticipantList,
@@ -119,7 +123,9 @@ struct Inner {
     /// Since when something is wrong on the TVs, before warning about it.
     tv_doubt: Option<Instant>,
     people_problem: Option<String>,
-    /// When to look again at the people of the assignment on the TVs. `None` is now.
+    /// Readings of Zoom in a row that failed while preparing.
+    people_failures: u32,
+    /// When to look again at the people of the assignment. `None` is now.
     people_due: Option<Instant>,
     /// Goes up with each button, so what was read before it is not used after it.
     presses: u64,
@@ -180,7 +186,7 @@ impl Inner {
     fn can(&self, action: Action) -> bool {
         !self.busy()
             && self.state.next(action).is_some()
-            && (action != Action::StartAssignment || self.assignees().is_some())
+            && (action != Action::StartAssignment || (self.assignees().is_some() && self.people_failures < BLIND))
             // An assignment depends on reading the cameras, so it cannot be done halfway.
             && (action != Action::PrepareAssignment || !self.zoom_by_hand)
     }
@@ -268,6 +274,7 @@ impl Engine {
                 tv_problem: None,
                 tv_doubt: None,
                 people_problem: None,
+                people_failures: 0,
                 people_due: None,
                 presses: 0,
                 session_problem: None,
@@ -396,6 +403,7 @@ impl Engine {
             inner.tv_problem = None;
             inner.tv_doubt = None;
             inner.people_problem = None;
+            inner.people_failures = 0;
             inner.people_due = None;
             inner.add_log(LogLevel::Info, action.label());
             // Before the first step, so it is known even if the app closes halfway. A file that could not
@@ -498,10 +506,13 @@ impl Engine {
     pub async fn choose(&self, slot: usize, participant_id: String) -> Result<(), String> {
         {
             let mut inner = self.inner();
+            let person = inner.people.people.iter().find(|person| person.id == participant_id).map(Candidate::from);
+            let Some(person) = person else { return Err("Esa persona ya no está en la reunión.".into()) };
             match inner.chosen.get_mut(slot) {
-                Some(chosen) => *chosen = Some(participant_id),
+                Some(chosen) => *chosen = Some(person),
                 None => return Err("Esa persona ya no está en la asignación.".into()),
             }
+            inner.people_due = None;
             inner.slots = slots_for(&inner.names, &inner.chosen, &inner.people);
         }
         self.emit();
@@ -511,6 +522,34 @@ impl Engine {
     /// Reads connections and cameras. Called on a timer; the only thing it changes outside the app is
     /// the title of the second Zoom window and of the one of JW Library for the TVs.
     pub async fn refresh(&self) {
+        if self.inner().running.is_some() {
+            return;
+        }
+        self.look_around().await;
+        // In a big meeting it may take long, and the rest cannot wait for it. A look that already started
+        // is not cut, so a title that was changed is always noted.
+        let done = tokio::sync::Notify::new();
+        let people = async {
+            self.refresh_people().await;
+            done.notify_one();
+        };
+        tokio::join!(people, self.keep_looking_around(&done));
+        self.refresh_update().await;
+    }
+
+    async fn refresh_people(&self) {
+        self.refresh_slots().await;
+        self.watch_people().await;
+    }
+
+    async fn keep_looking_around(&self, done: &tokio::sync::Notify) {
+        while tokio::time::timeout(LOOK_INTERVAL, done.notified()).await.is_err() {
+            self.look_around().await;
+        }
+    }
+
+    /// Everything but the people: the connections, the titles of the windows and the TVs.
+    async fn look_around(&self) {
         let config = {
             let inner = self.inner();
             if inner.running.is_some() {
@@ -535,17 +574,6 @@ impl Engine {
         }
         self.name_windows().await;
         self.watch_tvs().await;
-        // In a big meeting it may take long, and the TVs cannot wait for it.
-        tokio::select! {
-            () = self.refresh_people() => {}
-            () = self.keep_watching_tvs() => {}
-        }
-        self.refresh_update().await;
-    }
-
-    async fn refresh_people(&self) {
-        self.refresh_slots().await;
-        self.watch_people().await;
     }
 
     /// Titles that OBS needs, one window after the other. Never during a sequence.

@@ -14,7 +14,9 @@
 
   const status = $derived(slot.status);
   const ready = $derived(status.kind === "ready");
-  const shown = $derived("participant" in status ? status.participant.name : slot.name);
+  // The message already says who is gone.
+  const shown = $derived("participant" in status && status.kind !== "chosenGone" ? status.participant.name : slot.name);
+  const candidates = $derived("candidates" in status ? status.candidates : []);
   const lost = $derived(live && (status.kind === "cameraOff" || status.kind === "notFound"));
   const liveMessage = $derived.by(() => {
     switch (status.kind) {
@@ -48,6 +50,10 @@
         return "Es la misma persona que arriba. Revisa los nombres.";
       case "ambiguous":
         return "¿Quién es? Elige a la persona correcta:";
+      case "chosenGone": {
+        const instead = candidates.length > 0 ? "elige a otra persona:" : "cancela y cambia el nombre.";
+        return `${status.participant.name} ya no aparece en la reunión. Espera a que vuelva, o ${instead}`;
+      }
       case "doubt":
         return `${status.reason} La app no puede destacar a esta persona.`;
     }
@@ -60,9 +66,9 @@
     <strong>{shown}</strong>
     {#if waiting}
       <p>{message}</p>
-      {#if status.kind === "ambiguous"}
+      {#if candidates.length > 0}
         <div class="choices">
-          {#each status.candidates as candidate (candidate.id)}
+          {#each candidates as candidate (candidate.id)}
             <button onclick={() => onchoose(candidate.id)}>{candidate.name}</button>
           {/each}
         </div>

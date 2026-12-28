@@ -317,6 +317,10 @@ export type SlotStatus =
 { kind: "outOfSight" } | 
 /**  The volunteer has to choose. The app never guesses. */
 { kind: "ambiguous"; candidates: Candidate[] } | 
+/**  The person chosen by the volunteer is not in the meeting. Nobody takes their place by themselves. */
+{ kind: "chosenGone"; participant: Candidate; 
+/**  The ones there with a similar name, to choose again. */
+candidates: Candidate[] } | 
 /**  Both names point to the same person. */
 { kind: "sameAsOther"; participant: Candidate } | { kind: "cameraOff"; participant: Candidate } | 
 /**  Zoom left a doubt about this person, so the app does not act on them. */
@@ -340,7 +344,7 @@ export type Snapshot = {
 	jwTitleProblem?: string | null,
 	/**  Why the TVs may not show what they should. Gone as soon as it is solved. */
 	tvProblem?: TvProblem | null,
-	/**  Why nobody knows how the people of the assignment on the TVs are now. `slots` has the last known. */
+	/**  Why nobody knows how the people of the assignment are now. `slots` has the last known. */
 	peopleProblem?: string | null,
 	/**  Why the file of what is going on could not be saved or deleted. It blocks nothing. */
 	sessionProblem?: string | null,
