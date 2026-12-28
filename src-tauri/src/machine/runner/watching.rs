@@ -185,6 +185,7 @@ impl Engine {
             read = read_people(zoom.as_ref(), &config, preparation, &who, &mut roster) => read,
             () = &mut interrupted => return,
         };
+        self.inner().measure_reading(&read);
         let wait = if roster.is_some() { PEOPLE_APART } else { PEOPLE };
         // Without a reading, what was known stays: nobody left just because Zoom does not answer.
         let (now, problem) = match read.people {

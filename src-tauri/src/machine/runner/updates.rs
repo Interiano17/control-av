@@ -143,7 +143,9 @@ impl Engine {
         self.emit();
         ready?;
 
+        let start = Instant::now();
         let result = self.download_and_install().await;
+        self.note_time("Descargar e instalar la actualización", start, result.is_ok());
         {
             let mut inner = self.inner();
             match &result {
@@ -175,6 +177,9 @@ impl Engine {
             .map_err(|reason| format!("La actualización no se instaló. {reason}"))?;
         self.emit();
 
+        // On Windows the app closes without coming back from here.
+        self.log_file.write(Kind::Note, "La actualización ya se descargó. La app se cierra para instalarla");
+        self.log_file.flush();
         updater.install().await.map_err(|error| format!("No se pudo instalar la actualización. {error}"))
     }
 }

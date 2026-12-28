@@ -92,6 +92,7 @@ impl Engine {
         };
         self.emit();
 
+        let start = Instant::now();
         let moved = self.tested.clone();
         let result = guarded(async move {
             let limits = Limits::new(&context.config.timing, false);
@@ -102,6 +103,7 @@ impl Engine {
             Ok(())
         })
         .await;
+        self.note_time(&label, start, result.is_ok());
         {
             let mut inner = self.inner();
             inner.end_running(result.is_ok());

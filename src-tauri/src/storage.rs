@@ -47,6 +47,17 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// Writes over a file that cannot be used, and returns where its content was left. If the new one cannot be
+/// written, everything stays as it was.
+pub fn replace_unusable<T: Serialize>(path: &Path, value: &T) -> io::Result<PathBuf> {
+    let copy = set_aside(path)?;
+    if let Err(error) = save_json(path, value) {
+        let _ = fs::rename(&copy, path);
+        return Err(error);
+    }
+    Ok(copy)
+}
+
 #[cfg(test)]
 pub fn test_dir() -> PathBuf {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -59,4 +70,19 @@ pub fn test_dir() -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cannot_be_replaced_stays_as_it_was() {
+        let path = test_dir().join("algo.json");
+        fs::write(&path, "{ roto").unwrap();
+        // A folder where the new content goes first.
+        fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        assert!(replace_unusable(&path, &1).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ roto");
+    }
 }

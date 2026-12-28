@@ -89,10 +89,19 @@ pub struct Reading {
     /// With the list comes the reason why it could not be brought up to date, if any.
     pub people: Result<(ParticipantList, Option<PlatformError>), PlatformError>,
     /// What reading the panel took. Moving the list does not count: that already has its own rests.
-    took: Duration,
+    pub(super) took: Duration,
 }
 
 impl Reading {
+    /// Zoom did not answer at some point of it.
+    pub(super) fn ran_out_of_time(&self) -> bool {
+        let error = match &self.people {
+            Ok((_, problem)) => problem.as_ref(),
+            Err(error) => Some(error),
+        };
+        matches!(error, Some(PlatformError::NoAnswer(_)))
+    }
+
     /// Until the next one, so that reading does not keep Zoom busy all the time.
     fn rest(&self) -> Duration {
         (self.took * REST_TIMES).clamp(REST.0, REST.1)
@@ -192,6 +201,7 @@ impl Engine {
             read = read_people(zoom.as_ref(), &config, preparation, &who, &mut roster) => read,
             () = &mut interrupted => return,
         };
+        self.inner().measure_reading(&read);
         let due = Instant::now() + read.rest();
         let (list, problem) = match read.people {
             Ok((list, problem)) => (Some(list), problem),

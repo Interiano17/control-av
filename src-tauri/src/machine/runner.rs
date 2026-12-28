@@ -1,6 +1,6 @@
 //! Owns the state. Runs one sequence at a time and tells the interface about every change.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,21 +13,24 @@ use tokio::time::Instant;
 use super::sequences::{needed_on_tv, steps, within, Context, Projectors, Step};
 use super::state::{Action, AppState, Mode};
 use super::{jw_windows, tv_windows, zoom_windows};
-use crate::assignments::{clean_names, this_week, AssignmentsFile};
+use crate::assignments::{clean_names, this_week, AssignmentsFile, Changed};
 use crate::checks::{self, CheckItem, Health};
 use crate::config::{Config, ConfigFile, TvSource, WindowRole};
+use crate::log_file::{Kind, LogFile};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
 use crate::platform::{Display, Participant, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
 use crate::session::{Session, SessionFile};
 use crate::storage::Loaded;
 
 mod preparing;
+mod record;
 mod updates;
 mod watching;
 pub mod window_test;
 pub mod zoom_test;
 
 use preparing::{slots_for, Roster};
+use record::Measures;
 use updates::{PendingUpdate, UpdateOffer, UpdateStage};
 use watching::TvProblem;
 
@@ -118,8 +121,13 @@ struct Inner {
     health: Health,
     log: VecDeque<LogEntry>,
     next_log_id: u32,
+    /// The line of each window that was renamed, and how many times it was.
+    renames: HashMap<WindowRole, (u32, u32)>,
+    log_file: LogFile,
+    measures: Measures,
     config: Config,
-    warning: Option<String>,
+    warnings: Warnings,
+    log_file_told: bool,
     zoom_title_problem: Option<String>,
     jw_title_problem: Option<String>,
     tv_problem: Option<TvProblem>,
@@ -141,6 +149,27 @@ struct Inner {
     closing: bool,
     /// The volunteer already decided to close. Closing the app must not ask again.
     leaving: bool,
+}
+
+/// Why something the app keeps, or the shortcuts, may not be as expected. Each one goes away by itself.
+#[derive(Default)]
+struct Warnings {
+    settings: Option<String>,
+    names: Option<String>,
+    shortcuts: Vec<String>,
+    log_file: Option<String>,
+}
+
+impl Warnings {
+    fn text(&self) -> Option<String> {
+        let all: Vec<&str> = [&self.settings, &self.names, &self.log_file]
+            .into_iter()
+            .flatten()
+            .chain(&self.shortcuts)
+            .map(String::as_str)
+            .collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
 }
 
 /// What to do when somebody closes the window of the app.
@@ -170,6 +199,7 @@ pub struct Engine {
     config_file: ConfigFile,
     assignments: AssignmentsFile,
     session_file: SessionFile,
+    log_file: LogFile,
     tested: window_test::Moved,
     /// Held while the second Zoom window gets its title.
     naming: tokio::sync::Mutex<()>,
@@ -222,14 +252,38 @@ impl Inner {
     }
 
     fn add_log(&mut self, level: LogLevel, text: impl Into<String>) {
+        let text = text.into();
+        self.write(level, &text);
+        self.show(level, text);
+    }
+
+    /// Only in the file of the day.
+    fn write(&self, level: LogLevel, text: &str) {
+        let kind = match level {
+            LogLevel::Info => Kind::Note,
+            LogLevel::Ok => Kind::Ok,
+            LogLevel::Error => Kind::Error,
+        };
+        self.log_file.write(kind, text);
+    }
+
+    /// Only on screen.
+    fn show(&mut self, level: LogLevel, text: String) {
         self.next_log_id += 1;
-        self.log.push_front(LogEntry {
-            id: self.next_log_id,
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
-            text: text.into(),
-            level,
-        });
+        let time = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.log.push_front(LogEntry { id: self.next_log_id, time, text, level });
         self.log.truncate(LOG_LIMIT);
+    }
+
+    /// Zoom may take the title away again and again. On screen it is one line for each window, so it does
+    /// not push out everything else.
+    fn add_rename(&mut self, role: WindowRole, text: String) {
+        self.write(LogLevel::Ok, &text);
+        let (last, times) = self.renames.get(&role).copied().unwrap_or_default();
+        self.log.retain(|entry| entry.id != last);
+        let times = times + 1;
+        self.show(LogLevel::Ok, if times == 1 { text } else { format!("{text} ({times} veces)") });
+        self.renames.insert(role, (self.next_log_id, times));
     }
 
     /// A problem with the file of what is going on never stops a button. It is noted once while it lasts.
@@ -251,8 +305,13 @@ impl Engine {
     ) -> Self {
         let config_file = ConfigFile::new(dir, defaults);
         let assignments = AssignmentsFile::new(dir);
-        let (config, warning) = config_file.load();
-        let saved_assignments = assignments.list(&this_week());
+        let log_file = record::open_log(dir, &platform);
+        let (config, settings) = config_file.load();
+        let (saved_assignments, names) = assignments.load(&this_week());
+        // They are not in "Lo que ha hecho la app", because the interface already shows them.
+        for warning in [&settings, &names].into_iter().flatten() {
+            log_file.write(Kind::Error, warning);
+        }
         let session_file = SessionFile::new(dir);
         let (state, during, live) = match session_file.load() {
             Loaded::Missing => (AppState::Idle, Mode::Idle, vec![]),
@@ -269,6 +328,7 @@ impl Engine {
             config_file,
             assignments,
             session_file,
+            log_file: log_file.clone(),
             tested: Arc::default(),
             naming: tokio::sync::Mutex::default(),
             roster: tokio::sync::Mutex::default(),
@@ -290,8 +350,12 @@ impl Engine {
                 health: Health::default(),
                 log: VecDeque::new(),
                 next_log_id: 0,
+                renames: HashMap::new(),
+                log_file,
+                measures: Measures::default(),
                 config,
-                warning,
+                warnings: Warnings { settings, names, ..Default::default() },
+                log_file_told: false,
                 zoom_title_problem: None,
                 jw_title_problem: None,
                 tv_problem: None,
@@ -338,7 +402,7 @@ impl Engine {
             saved_assignments: inner.saved_assignments.clone(),
             health: inner.health,
             log: inner.log.iter().cloned().collect(),
-            warning: inner.warning.clone(),
+            warning: inner.warnings.text(),
             zoom_title_problem: inner.zoom_title_problem.clone(),
             jw_title_problem: inner.jw_title_problem.clone(),
             tv_problem: inner.tv_problem.clone(),
@@ -408,10 +472,13 @@ impl Engine {
             (target, context, plan, labels, by_hand)
         };
         self.interrupt.notify_waiters();
+        let start_time = Instant::now();
+        let what = format!("Acción «{}»", action.label());
 
         // Before anything changes, so the volunteer opens the window and presses again.
         if let Some(source) = needed {
             if let Err(problem) = check_window(&context, source).await {
+                self.note_time(&what, start_time, false);
                 return Err(self.reject(action, &problem));
             }
         }
@@ -447,6 +514,7 @@ impl Engine {
                 total: labels.len() as u32,
             });
             self.emit();
+            let step_time = Instant::now();
             let window = match step {
                 // It may have closed since the button was pressed. The last step of "Terminar con Zoom"
                 // already needs the one of JW Library.
@@ -457,7 +525,9 @@ impl Engine {
                 Err(problem) if needed.is_some() => Err(problem.clone()),
                 _ => run_guarded(step, &context).await,
             };
+            self.note_time(&format!("Paso «{}»", labels[index]), step_time, result.is_ok());
             if let Err(message) = result {
+                self.note_time(&what, start_time, false);
                 let mut remaining = labels[index..].to_vec();
                 remaining.extend(by_hand.iter().map(|step| step.label(&context)));
                 self.fail(target, remaining, message);
@@ -497,6 +567,7 @@ impl Engine {
                 inner.live.clear();
             }
         }
+        self.note_time(&what, start_time, true);
         self.emit();
         Ok(())
     }
@@ -588,6 +659,7 @@ impl Engine {
             }
             inner.config.clone()
         };
+        let start = Instant::now();
         let health = checks::health(&self.platform, &config).await;
         let changed = {
             let mut inner = self.inner();
@@ -605,6 +677,8 @@ impl Engine {
         }
         self.name_windows().await;
         self.watch_tvs().await;
+        self.measure_look(start);
+        self.note_log_file();
     }
 
     /// Titles that OBS needs, one window after the other. Never during a sequence.
@@ -633,7 +707,7 @@ impl Engine {
             let mut inner = self.inner();
             let window = role.label();
             if let Ok(Some(before)) = &result {
-                inner.add_log(LogLevel::Ok, format!("La {window} se llamaba «{before}» y ahora «{title}»"));
+                inner.add_rename(role, format!("La {window} se llamaba «{before}» y ahora «{title}»"));
             }
             let renamed = matches!(result, Ok(Some(_)));
             let problem = result.err();
@@ -680,16 +754,15 @@ impl Engine {
     fn apply_shortcuts(&self, config: &Config) {
         let Some(shortcuts) = &self.platform.shortcuts else { return };
         let problems = shortcuts.apply(&config.shortcuts);
-        if problems.is_empty() {
-            return;
-        }
         {
             let mut inner = self.inner();
+            if problems.is_empty() && inner.warnings.shortcuts.is_empty() {
+                return;
+            }
             for problem in &problems {
                 inner.add_log(LogLevel::Error, problem);
             }
-            let warnings: Vec<String> = inner.warning.take().into_iter().chain(problems).collect();
-            inner.warning = Some(warnings.join(" "));
+            inner.warnings.shortcuts = problems;
         }
         self.emit();
     }
@@ -734,8 +807,10 @@ impl Engine {
             context
         };
         self.emit();
+        let start = Instant::now();
         let label = step.label(&context);
         let result = run_guarded(step, &context).await;
+        self.note_time(&format!("Acción «{label}»"), start, result.is_ok());
         {
             let mut inner = self.inner();
             inner.end_running(result.is_ok());
@@ -860,10 +935,16 @@ impl Engine {
             if inner.busy() {
                 return Err("Espera a que termine la acción en curso.".into());
             }
-            self.config_file.save(&config)?;
+            let copy = self.config_file.save(&config)?;
             inner.config = config;
-            inner.warning = None;
+            inner.warnings.settings = None;
             inner.add_log(LogLevel::Info, "Configuración guardada");
+            if let Some(copy) = copy {
+                inner.add_log(
+                    LogLevel::Info,
+                    format!("El archivo de configuración que había quedó en {}", copy.display()),
+                );
+            }
         }
         self.emit();
         self.connect().await;
@@ -871,15 +952,30 @@ impl Engine {
     }
 
     pub fn save_assignment(&self, names: &[String]) -> Result<(), String> {
-        self.inner().saved_assignments = self.assignments.add(&this_week(), names)?;
-        self.emit();
+        let changed = self.assignments.add(&this_week(), names)?;
+        self.show_saved(changed);
         Ok(())
     }
 
     pub fn remove_assignment(&self, names: &[String]) -> Result<(), String> {
-        self.inner().saved_assignments = self.assignments.remove(&this_week(), names)?;
-        self.emit();
+        let changed = self.assignments.remove(&this_week(), names)?;
+        self.show_saved(changed);
         Ok(())
+    }
+
+    fn show_saved(&self, Changed { list, copy }: Changed) {
+        {
+            let mut inner = self.inner();
+            inner.saved_assignments = list;
+            inner.warnings.names = None;
+            if let Some(copy) = copy {
+                inner.add_log(
+                    LogLevel::Info,
+                    format!("El archivo de nombres guardados que estaba dañado quedó en {}", copy.display()),
+                );
+            }
+        }
+        self.emit();
     }
 }
 

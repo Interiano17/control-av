@@ -2791,3 +2791,175 @@ async fn a_title_changed_while_the_list_moves_is_always_noted() {
         assert_eq!(named, 1, "{moment}");
     }
 }
+
+/// Everything in the files of the lab, which are of the days the test takes.
+fn written(lab: &Lab) -> String {
+    lab.engine.log_file().flush();
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(lab.dir.join("logs")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    files.sort();
+    files.into_iter().map(|file| std::fs::read_to_string(file).unwrap()).collect()
+}
+
+/// The lines of one kind, without the time of day.
+fn lines(text: &str, tag: &str) -> Vec<String> {
+    let tag = format!(" [{tag}] ");
+    text.lines().filter_map(|line| line.split_once(&tag)).map(|(_, text)| text.into()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_file_keeps_what_was_done_and_how_long_it_took() {
+    let mut config = Config::simulated();
+    config.obs.password = "secreta".into();
+    let lab = Lab::with_config(config.clone());
+    lab.engine.connect().await;
+    lab.engine.save_config(config).await.unwrap();
+    lab.run(Action::PutSpeaker).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 0 }) });
+    lab.run(Action::ShowImage).await;
+    let text = written(&lab);
+
+    let about = concat!("Se abrió la app: versión ", env!("CARGO_PKG_VERSION"), ", app simulada");
+    assert_eq!(lines(&text, "nota")[0], about, "{text}");
+    for entry in lab.engine.snapshot().log {
+        assert!(text.contains(&entry.text), "{}: {text}", entry.text);
+    }
+    let times = lines(&text, "tiempo");
+    let expected = ["Paso «Mostrar al discursante en las teles»: ", "Acción «Poner discursante en las teles»: "];
+    assert!(expected.iter().all(|what| times.iter().any(|line| line.starts_with(what))), "{times:?}");
+    let failed: Vec<_> = times.iter().filter(|line| line.ends_with(" s (falló)")).collect();
+    assert!(failed.len() == 2 && failed[0].starts_with("Paso") && failed[1].starts_with("Acción"), "{times:?}");
+    assert!(!text.contains("secreta"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_that_does_not_start_also_has_its_time() {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+    lab.engine.run(Action::PutSpeaker).await.unwrap_err();
+    let times = lines(&written(&lab), "tiempo");
+    assert!(times.len() == 1 && times[0].starts_with("Acción «Poner discursante en las teles»: "), "{times:?}");
+    assert!(times[0].ends_with("(falló)"), "{times:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_ten_minutes_the_file_says_how_long_the_app_takes_by_itself() {
+    let (lab, _) = slow_lab(Duration::from_millis(1500));
+    let summaries = |lab: &Lab| -> Vec<String> {
+        lines(&written(lab), "tiempo").into_iter().filter(|line| line.starts_with("Resumen")).collect()
+    };
+    wait_seconds(&lab, 500).await;
+    assert!(summaries(&lab).is_empty(), "not one for each look");
+    lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+    wait_seconds(&lab, 120).await;
+    let found = summaries(&lab);
+    assert!(found.len() == 1 && found[0].starts_with("Resumen de 10 min. Revisiones automáticas: "), "{found:?}");
+    assert!(found[0].contains("promedio 1.500 s, máximo 1.500 s"), "{found:?}");
+    assert!(found[0].ends_with("Lecturas que agotaron su tiempo: 0"), "{found:?}");
+
+    // What is left goes when the app closes.
+    lab.engine.close_log();
+    assert!(summaries(&lab).len() == 2 && written(&lab).trim_end().ends_with("Se cerró la app"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn readings_that_zoom_does_not_answer_are_counted() {
+    let (lab, reads) = slow_lab(Duration::from_secs(60));
+    lab.engine.prepare(&["Ana López".into()]).await.unwrap();
+    wait_seconds(&lab, 60).await;
+    lab.engine.close_log();
+    let count = reads();
+    assert!(count > 1);
+    let text = written(&lab);
+    assert!(text.contains(&format!("Lecturas que agotaron su tiempo: {count}\n")), "{count}: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn renames_that_repeat_are_one_line_for_each_window() {
+    let lab = Lab::just_opened(Config::simulated());
+    lab.engine.refresh().await;
+    lab.run(Action::PutSpeaker).await;
+    for _ in 0..11 {
+        lab.system.simulate(SimulatorChange::SecondWindowOpen { on: false });
+        lab.system.simulate(SimulatorChange::JwOpen { on: false });
+        lab.system.simulate(SimulatorChange::SecondWindowOpen { on: true });
+        lab.system.simulate(SimulatorChange::JwOpen { on: true });
+        lab.engine.refresh().await;
+    }
+    let renamed = |entry: &&LogEntry| entry.text.contains("se llamaba");
+    let log = lab.engine.snapshot().log;
+    let shown: Vec<_> = log.iter().filter(renamed).collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown.iter().all(|entry| entry.text.ends_with(" (12 veces)")), "{shown:?}");
+    assert!(renamed(&&log[0]) && log[0].text.contains("JW Library"), "with the last time, at the top");
+    assert!(log.iter().any(|entry| entry.text == Action::PutSpeaker.label()), "the actions are still there");
+    let written = written(&lab);
+    assert_eq!(written.matches("se llamaba").count(), 24, "the file has each one");
+    assert!(!written.contains("veces)"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_cannot_be_written_is_told_once_and_stops_nothing() {
+    let system = MockSystem::new(Duration::ZERO);
+    let dir = test_dir();
+    // A file where the folder goes.
+    std::fs::write(dir.join("logs"), "").unwrap();
+    let engine = Engine::new(system.platform(), &dir, Config::simulated(), |_| {});
+    let told = |engine: &Engine| {
+        engine.snapshot().log.iter().filter(|entry| entry.text.contains("archivo de registro")).count()
+    };
+    engine.log_file().flush();
+    engine.refresh().await;
+    assert!(engine.snapshot().warning.unwrap().contains("archivo de registro"));
+    engine.run(Action::PutSpeaker).await.unwrap();
+    assert_eq!(engine.snapshot().state, AppState::SpeakerOnTv);
+    for _ in 0..3 {
+        engine.log_file().flush();
+        engine.refresh().await;
+    }
+    assert_eq!(told(&engine), 1);
+
+    std::fs::remove_file(dir.join("logs")).unwrap();
+    engine.run(Action::EndSpeech).await.unwrap();
+    engine.log_file().flush();
+    engine.refresh().await;
+    assert_eq!((engine.snapshot().warning, told(&engine)), (None, 1), "the notice goes away");
+}
+
+/// The copies that were set aside, with what the log says about them.
+fn copies(lab: &Lab) -> Vec<String> {
+    let log = lab.engine.snapshot().log;
+    std::fs::read_dir(&lab.dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("damaged"))
+        .map(|path| {
+            assert!(log.iter().any(|entry| entry.text.contains(&*path.to_string_lossy())), "{log:?}");
+            std::fs::read_to_string(path).unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_file_that_cannot_be_used_has_its_own_warning_and_its_copy() {
+    let lab = Lab::new();
+    let bad = r#"{"timing":{"stepSeconds":0}}"#;
+    std::fs::write(lab.dir.join("config.json"), bad).unwrap();
+    std::fs::write(lab.dir.join("assignments.json"), "[ roto").unwrap();
+    let lab = lab.reopen();
+    let warning = lab.engine.snapshot().warning.unwrap();
+    assert!(warning.contains("no es válida") && warning.contains("nombres guardados está dañado"), "{warning}");
+    assert!(lab.engine.snapshot().saved_assignments.is_empty());
+    assert_eq!(copies(&lab), Vec::<String>::new());
+
+    lab.engine.save_config(Config::simulated()).await.unwrap();
+    let warning = lab.engine.snapshot().warning.unwrap();
+    assert!(!warning.contains("no es válida") && warning.contains("nombres guardados"), "{warning}");
+    assert_eq!(copies(&lab), [bad]);
+
+    lab.engine.save_assignment(&["Ana".into()]).unwrap();
+    assert_eq!(lab.engine.snapshot().warning, None);
+    let mut kept = copies(&lab);
+    kept.sort();
+    assert_eq!(kept, ["[ roto", bad]);
+}

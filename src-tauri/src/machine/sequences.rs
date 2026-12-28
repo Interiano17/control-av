@@ -565,5 +565,5 @@ pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Par
 
 /// Reads must not hang the app either.
 pub async fn within<T>(limit: Duration, read: impl Future<Output = Result<T>>) -> Result<T> {
-    timeout(limit, read).await.unwrap_or_else(|_| Err(other("No hubo respuesta.")))
+    timeout(limit, read).await.unwrap_or_else(|_| Err(PlatformError::NoAnswer("No hubo respuesta.".into())))
 }

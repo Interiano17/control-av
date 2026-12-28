@@ -1,8 +1,6 @@
 //! "Probar Zoom", only in the trial app: reads the participants panel and shows what the app
 //! understands of it, and tries the menu of one person at a time.
 
-use tokio::time::Instant;
-
 use super::*;
 use crate::machine::sequences::{act_and_verify, Limits};
 use crate::platform::zoom_search::Wanted;
@@ -109,6 +107,7 @@ impl Engine {
         };
         self.emit();
 
+        let start = Instant::now();
         let result = guarded(async move {
             let id = participant.as_str();
             let Some(expected) = test.expected() else {
@@ -128,6 +127,7 @@ impl Engine {
             Ok(said(expected))
         })
         .await;
+        self.note_time(&label, start, result.is_ok());
         {
             let mut inner = self.inner();
             inner.end_running(result.is_ok());

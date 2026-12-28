@@ -289,7 +289,9 @@ impl Zoom {
         let result = match timeout(READ_LIMIT, answered).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(other("La lectura de Zoom se detuvo. Inténtalo otra vez.")),
-            Err(_) => return Err(other("Zoom no respondió a tiempo. Revisa que no esté congelado.")),
+            Err(_) => {
+                return Err(PlatformError::NoAnswer("Zoom no respondió a tiempo. Revisa que no esté congelado.".into()))
+            }
         };
         waiting.answered = true;
         result

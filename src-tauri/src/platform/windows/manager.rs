@@ -319,7 +319,7 @@ struct RealHands<'a> {
 }
 
 fn explain(error: ::windows::core::Error) -> PlatformError {
-    eprintln!("windows: {error}");
+    crate::log_file::detail(&format!("windows: {error}"));
     refused(WIN32_ERROR::from_error(&error).unwrap_or_default())
 }
 

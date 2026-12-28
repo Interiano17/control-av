@@ -9,6 +9,7 @@ use tauri_specta::Event;
 use super::Shortcuts;
 use crate::config::ShortcutConfig;
 use crate::events::ShortcutRejected;
+use crate::log_file;
 use crate::machine::runner::Engine;
 use crate::machine::state::Action;
 
@@ -123,7 +124,7 @@ impl GlobalShortcuts {
             }
         });
         if let Err(error) = &registered {
-            eprintln!("shortcuts: {}: {error}", key.text);
+            log_file::detail(&format!("shortcuts: {}: {error}", key.text));
         }
         registered.is_ok()
     }
@@ -151,7 +152,7 @@ impl Shortcuts for GlobalShortcuts {
 
     fn apply(&self, config: &ShortcutConfig) -> Vec<String> {
         if let Err(error) = self.app.global_shortcut().unregister_all() {
-            eprintln!("shortcuts: {error}");
+            log_file::detail(&format!("shortcuts: {error}"));
         }
         register_all(config, |key| self.register(key))
     }

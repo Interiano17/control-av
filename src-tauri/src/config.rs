@@ -1,6 +1,5 @@
 //! Everything that depends on the laptop: screens, scene names, window titles and Zoom texts.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -644,6 +643,9 @@ fn fill_missing(saved: &mut Value, defaults: &Value) {
     }
 }
 
+/// The end of the warnings about a file that cannot be used.
+const UNTOUCHED: &str = "El archivo no se ha tocado, y al guardar se apartará una copia.";
+
 pub struct ConfigFile {
     path: PathBuf,
     defaults: Config,
@@ -673,7 +675,9 @@ impl ConfigFile {
                 Ok(()) => (config, None),
                 Err(problem) => (
                     self.defaults.clone(),
-                    Some(format!("La configuración guardada no es válida: {problem} Se usan los valores iniciales.")),
+                    Some(format!(
+                        "La configuración guardada no es válida: {problem} Se usan los valores iniciales. {UNTOUCHED}"
+                    )),
                 ),
             },
             Loaded::Missing => {
@@ -684,23 +688,25 @@ impl ConfigFile {
             }
             Loaded::Damaged => (
                 self.defaults.clone(),
-                Some(
-                    "El archivo de configuración está dañado. Se usan los valores iniciales y el archivo no se ha tocado."
-                        .into(),
-                ),
+                Some(format!("El archivo de configuración está dañado. Se usan los valores iniciales. {UNTOUCHED}")),
             ),
         }
     }
 
-    pub fn save(&self, config: &Config) -> Result<(), String> {
+    /// Returns where the file that was there went, if it could not be used.
+    pub fn save(&self, config: &Config) -> Result<Option<PathBuf>, String> {
         config.check_valid()?;
-        let write = || -> io::Result<()> {
-            if let Loaded::Damaged = self.read() {
-                storage::set_aside(&self.path)?;
-            }
-            storage::save_json(&self.path, config)
+        let usable = match self.read() {
+            Loaded::Ok(saved) => saved.check_valid().is_ok(),
+            Loaded::Missing => true,
+            Loaded::Damaged => false,
         };
-        write().map_err(|error| format!("No se pudo guardar la configuración: {error}"))
+        if usable {
+            storage::save_json(&self.path, config).map(|()| None)
+        } else {
+            storage::replace_unusable(&self.path, config).map(Some)
+        }
+        .map_err(|error| format!("No se pudo guardar la configuración: {error}"))
     }
 }
 
@@ -759,18 +765,33 @@ mod tests {
 
         let (config, warning) = file.load();
         assert_eq!(config, Config::default());
-        assert!(warning.unwrap().contains("dañado"));
+        let warning = warning.unwrap();
+        assert!(warning.contains("dañado") && warning.contains(UNTOUCHED), "{warning}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ roto");
 
-        file.save(&Config::simulated()).unwrap();
+        let copy = file.save(&Config::simulated()).unwrap().expect("a copy");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "{ roto");
         assert_eq!(file.load(), (Config::simulated(), None));
-        let kept = fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().contains("damaged"))
-            .map(|entry| fs::read_to_string(entry.path()).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(kept, ["{ roto"]);
+        assert_eq!(file.save(&Config::simulated()), Ok(None), "a good file is just replaced");
+    }
+
+    #[test]
+    fn a_file_with_a_bad_value_is_never_lost() {
+        let dir = storage::test_dir();
+        let path = dir.join("config.json");
+        let text = r#"{"obs":{"projectorScene":"Teles"},"timing":{"stepSeconds":0}}"#;
+        fs::write(&path, text).unwrap();
+        let file = ConfigFile::new(&dir, Config::default());
+
+        let (config, warning) = file.load();
+        assert_eq!(config, Config::default());
+        let warning = warning.unwrap();
+        assert!(warning.contains("entre 1 y 60 segundos") && warning.contains(UNTOUCHED), "{warning}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        let copy = file.save(&Config::simulated()).unwrap().expect("a copy");
+        assert_eq!(fs::read_to_string(copy).unwrap(), text);
+        assert_eq!(file.load(), (Config::simulated(), None));
     }
 
     #[test]

@@ -15,6 +15,14 @@ pub struct AssignmentsFile {
     path: PathBuf,
 }
 
+/// The list of the week after changing it.
+#[derive(Debug, PartialEq)]
+pub struct Changed {
+    pub list: Vec<Vec<String>>,
+    /// Where the file that was there went, if it was damaged.
+    pub copy: Option<PathBuf>,
+}
+
 pub fn week_key(date: NaiveDate) -> String {
     let week = date.iso_week();
     format!("{}-W{:02}", week.year(), week.week())
@@ -39,18 +47,22 @@ impl AssignmentsFile {
         Self { path: dir.join("assignments.json") }
     }
 
-    fn read(&self) -> Weeks {
-        match storage::load_json(&self.path) {
-            Loaded::Ok(weeks) => weeks,
-            _ => Weeks::new(),
+    /// The names of a week and, if the file is unusable, a warning to show.
+    pub fn load(&self, week: &str) -> (Vec<Vec<String>>, Option<String>) {
+        match storage::load_json::<Weeks>(&self.path) {
+            Loaded::Ok(mut weeks) => (weeks.remove(week).unwrap_or_default(), None),
+            Loaded::Missing => (vec![], None),
+            Loaded::Damaged => (
+                vec![],
+                Some(
+                    "El archivo de nombres guardados está dañado. La lista aparece vacía y el archivo no se ha tocado. Al guardar nombres se apartará una copia."
+                        .into(),
+                ),
+            ),
         }
     }
 
-    pub fn list(&self, week: &str) -> Vec<Vec<String>> {
-        self.read().remove(week).unwrap_or_default()
-    }
-
-    pub fn add(&self, week: &str, names: &[String]) -> Result<Vec<Vec<String>>, String> {
+    pub fn add(&self, week: &str, names: &[String]) -> Result<Changed, String> {
         let names = clean_names(names)?;
         self.change(week, |list| {
             if !list.contains(&names) {
@@ -59,22 +71,27 @@ impl AssignmentsFile {
         })
     }
 
-    pub fn remove(&self, week: &str, names: &[String]) -> Result<Vec<Vec<String>>, String> {
+    pub fn remove(&self, week: &str, names: &[String]) -> Result<Changed, String> {
         self.change(week, |list| list.retain(|saved| saved != names))
     }
 
-    fn change(&self, week: &str, edit: impl FnOnce(&mut Vec<Vec<String>>)) -> Result<Vec<Vec<String>>, String> {
-        let failed = |error: std::io::Error| format!("No se pudieron guardar los nombres: {error}");
-        if let Loaded::Damaged = storage::load_json::<Weeks>(&self.path) {
-            storage::set_aside(&self.path).map_err(failed)?;
-        }
-        let mut weeks = self.read();
+    fn change(&self, week: &str, edit: impl FnOnce(&mut Vec<Vec<String>>)) -> Result<Changed, String> {
+        let (mut weeks, usable) = match storage::load_json::<Weeks>(&self.path) {
+            Loaded::Ok(weeks) => (weeks, true),
+            Loaded::Missing => (Weeks::new(), true),
+            Loaded::Damaged => (Weeks::new(), false),
+        };
         edit(weeks.entry(week.to_string()).or_default());
         while weeks.len() > WEEKS_KEPT {
             weeks.pop_first();
         }
-        storage::save_json(&self.path, &weeks).map_err(failed)?;
-        Ok(weeks.remove(week).unwrap_or_default())
+        let copy = if usable {
+            storage::save_json(&self.path, &weeks).map(|()| None)
+        } else {
+            storage::replace_unusable(&self.path, &weeks).map(Some)
+        }
+        .map_err(|error| format!("No se pudieron guardar los nombres: {error}"))?;
+        Ok(Changed { list: weeks.remove(week).unwrap_or_default(), copy })
     }
 }
 
@@ -98,9 +115,26 @@ mod tests {
         file.add("2026-W51", &names(&[" Ana López ", "", "José"])).unwrap();
         file.add("2026-W51", &names(&["Ana López", "José"])).unwrap();
         file.add("2026-W52", &names(&["Carlos"])).unwrap();
-        assert_eq!(file.list("2026-W51"), [names(&["Ana López", "José"])]);
-        assert_eq!(file.list("2026-W52"), [names(&["Carlos"])]);
-        assert!(file.remove("2026-W52", &names(&["Carlos"])).unwrap().is_empty());
+        assert_eq!(file.load("2026-W51"), (vec![names(&["Ana López", "José"])], None));
+        assert_eq!(file.load("2026-W52"), (vec![names(&["Carlos"])], None));
+        let changed = file.remove("2026-W52", &names(&["Carlos"])).unwrap();
+        assert_eq!(changed, Changed { list: vec![], copy: None });
+    }
+
+    #[test]
+    fn a_damaged_file_is_reported_and_never_lost() {
+        let dir = storage::test_dir();
+        let path = dir.join("assignments.json");
+        std::fs::write(&path, "[ roto").unwrap();
+        let file = AssignmentsFile::new(&dir);
+        let (list, warning) = file.load("2026-W51");
+        assert!(list.is_empty() && warning.unwrap().contains("dañado"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[ roto");
+
+        let changed = file.add("2026-W51", &names(&["Ana"])).unwrap();
+        assert_eq!(changed.list, [names(&["Ana"])]);
+        assert_eq!(std::fs::read_to_string(changed.copy.expect("a copy")).unwrap(), "[ roto");
+        assert_eq!(file.load("2026-W51"), (vec![names(&["Ana"])], None));
     }
 
     #[test]
@@ -115,7 +149,7 @@ mod tests {
         for week in 1..=10 {
             file.add(&format!("2026-W{week:02}"), &names(&["Ana"])).unwrap();
         }
-        assert!(file.list("2026-W02").is_empty());
-        assert!(!file.list("2026-W03").is_empty());
+        assert!(file.load("2026-W02").0.is_empty());
+        assert!(!file.load("2026-W03").0.is_empty());
     }
 }

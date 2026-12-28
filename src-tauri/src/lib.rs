@@ -3,6 +3,7 @@ mod checks;
 mod commands;
 mod config;
 mod events;
+mod log_file;
 mod machine;
 mod names;
 mod platform;
@@ -13,7 +14,7 @@ mod updater;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
 use config::Config;
@@ -116,6 +117,7 @@ pub fn run() {
                 let _ = SnapshotChanged(snapshot).emit(&handle);
             });
             let engine = Arc::new(engine);
+            log_file::share(engine.log_file());
             app.manage(simulator);
             app.manage(engine.clone());
 
@@ -140,8 +142,15 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the application");
+        .build(tauri::generate_context!())
+        .expect("error while running the application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                if let Some(engine) = app.try_state::<Arc<Engine>>() {
+                    engine.close_log();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

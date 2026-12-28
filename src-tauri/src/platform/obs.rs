@@ -88,7 +88,7 @@ impl Address {
 fn explain(error: Error) -> PlatformError {
     // OBS being closed is normal, and it is tried every few seconds.
     if !matches!(error, Error::Connect(_) | Error::Timeout) {
-        eprintln!("obs: {error}");
+        crate::log_file::detail(&format!("obs: {error}"));
     }
     match error {
         Error::Handshake(HandshakeError::ConnectionClosed(Some(details)))

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use tauri::AppHandle;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::log_file;
 use crate::platform::{PlatformError, Result, Updater};
 
 const REQUEST_LIMIT: Duration = Duration::from_secs(15);
@@ -35,7 +36,7 @@ impl GithubUpdater {
 
 fn explain(error: tauri_plugin_updater::Error) -> PlatformError {
     use tauri_plugin_updater::Error;
-    eprintln!("updater: {error}");
+    log_file::detail(&format!("updater: {error}"));
     PlatformError::Other(
         match error {
             Error::Reqwest(_) | Error::Network(_) => "Revisa la conexión a internet.",

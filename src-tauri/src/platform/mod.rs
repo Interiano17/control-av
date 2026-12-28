@@ -101,6 +101,9 @@ pub enum PlatformError {
     ParticipantOutOfSight(String),
     #[error("{0} tiene la cámara apagada. Zoom solo puede destacar a alguien con la cámara encendida.")]
     CameraOff(String),
+    /// It took too long.
+    #[error("{0}")]
+    NoAnswer(String),
     #[error("{0}")]
     Other(String),
 }

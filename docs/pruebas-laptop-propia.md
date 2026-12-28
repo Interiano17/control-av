@@ -2,7 +2,7 @@
 
 Con esto quedan probadas en tu laptop las fases 3 y 4: ventanas, teclas rápidas, renombre de la segunda ventana de Zoom, teles con el proyector, lectura de Zoom y destacar desde la app. También se resuelven varios pendientes de la especificación. Lo que solo se puede ver en la congregación (4 pantallas, el timer, el extensor HDMI, muchos participantes y los nombres reales de las escenas) queda para la Fase 5.
 
-Marca cada punto con ✅ si salió como dice o con ❌ si no, y anota lo que viste. Cuando algo falle, copia el mensaje exacto de la app y las últimas líneas de **Lo que ha hecho la app**.
+Marca cada punto con ✅ si salió como dice o con ❌ si no, y anota lo que viste. Cuando algo falle, copia el mensaje exacto de la app y anota la hora: el archivo de registro (punto 12.6) guarda todo lo demás.
 
 Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
 
@@ -62,6 +62,10 @@ Abre **Configuración**:
 - [ ] **Textos de Zoom:** déjalos como vienen. En "Cómo cerrar el menú sin elegir nada" debe decir **"Cerrar la ventana del menú"**.
 - [ ] **Teclas rápidas:** deja F1 a F4 por ahora.
 - [ ] Guarda, cierra la app y vuelve a abrirla: todo lo que elegiste sigue ahí.
+- [ ] **Archivos dañados.** Los datos de la app de pruebas están en `%APPDATA%\com.controlav.app.trial` (pega esa ruta en el Explorador). Con la app cerrada, guarda antes una copia de `config.json` y de `assignments.json` en otra carpeta.
+  - **Valor no válido:** en `config.json`, cambia el número de `"stepSeconds"` por `0` y abre la app. El aviso dice que el archivo no se ha tocado. Guarda la configuración: el aviso se quita y **Lo que ha hecho la app** dice dónde quedó la copia. Comprueba que está ahí.
+  - **Nombres dañados:** borra la mitad de `assignments.json` y abre la app. Dice "El archivo de nombres guardados está dañado", y la lista sale vacía. Guarda unos nombres: dice dónde quedó la copia.
+  - Cierra la app y regresa los dos archivos.
 
 ---
 
@@ -187,7 +191,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **Iniciar asignación:** Zoom destaca al primero y **añade** al segundo. Quedan dos destacados.
 - [ ] **Repítelo unas 10 veces en cada orden** (*pendiente*): primero una persona y luego la otra, y después al revés. Anota cuántas veces falla. Si falla alguna, sube las **Pausas en Zoom** en Configuración y repite. Si nunca falla, puedes bajarlas poco a poco.
 - [ ] **Terminar asignación:** primero cambian las teles y después quita los dos. Anota cuántos segundos tarda.
-- [ ] Los nombres aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
+- [ ] Escribe los nombres y pulsa **Guardar para esta semana**. Aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
 - [ ] **Coincidencias dudosas:** si cambias en Zoom el nombre del otro dispositivo para que se parezca al del teléfono, la app pregunta en lugar de elegir sola.
 - [ ] Con **"(iPhone)"** u otro sufijo en el nombre de Zoom, la app lo encuentra igual.
 - [ ] **La persona elegida se va:** con dos nombres parecidos, elige a una y sácala de la reunión. La app dice que "ya no aparece en la reunión" y ofrece a la otra con un botón, pero **no la pone sola**. Cuando la primera vuelve a entrar, se marca sola otra vez.
@@ -289,8 +293,21 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **12.1** Con la app abierta, cambia la vista de Zoom (galería y orador) y que alguien entre y salga. La segunda ventana conserva su título.
 - [ ] **12.2** Apaga y vuelve a conectar el monitor externo. La app dice que falta la pantalla de las teles y no hace nada en otra pantalla. Al reconectarlo, la vuelve a encontrar.
 - [ ] **12.3** Reinicia la laptop y abre todo de nuevo. La configuración sigue completa y "Revisar sistema" sale en verde.
-- [ ] **12.4** *(pendiente)* **Reunión larga:** deja la reunión y la app abiertas **una hora**, como dura una reunión. Al final, la segunda ventana sigue con su título. En el registro, cuenta cuántas veces tuvo que volver a ponérselo.
+- [ ] **12.4** *(pendiente)* **Reunión larga:** deja la reunión y la app abiertas **una hora**, como dura una reunión. Al final, la segunda ventana sigue con su título. En **Lo que ha hecho la app**, anota cuántas veces tuvo que volver a ponérselo: es una sola línea por ventana, con "(N veces)".
 - [ ] **12.5** Al final, el caso 1 y el caso 2 completos una vez más, seguidos, sin Restaurar entre ellos.
+- [ ] **12.6 El archivo de registro.** Abre `%APPDATA%\com.controlav.app.trial\logs`: hay un archivo de texto por día. Tiene todo lo que salió en **Lo que ha hecho la app**, cada renombre por separado y cuánto tardó cada paso.
+- [ ] **12.7 Tiempos para decidir los puntos R4 y R5 del análisis.** Hazlo después de la reunión larga, que además debe tener una asignación preparada un buen rato. En PowerShell:
+
+  ```powershell
+  Select-String -Path "$env:APPDATA\com.controlav.app.trial\logs\*.txt" -Pattern "Resumen de"
+  ```
+
+  Sale una línea cada 10 minutos. Copia todas:
+  - **Revisiones automáticas** (R4): el promedio y el máximo de lo que tarda cada una. Se hacen cada 2 segundos.
+  - **Lecturas del panel de Zoom:** solo hay cuando se prepara una asignación o está en las teles.
+  - **Lecturas que agotaron su tiempo** (R5): cuántas veces Zoom no contestó. Si siempre es 0, R5 no hace falta.
+
+  Para ver lo que tardó cada botón y cada paso, busca `"Acción «|Paso «"` en lugar de `"Resumen de"`.
 
 ---
 
@@ -311,6 +328,7 @@ La lista de participantes no debe caber en el panel. Zoom no deja hacerlo tan ba
 
 - Los ✅ y ❌ de cada sección, con lo que viste en los ❌.
 - El texto exacto de cualquier mensaje rojo de la app.
+- Los archivos de la carpeta `logs` (punto 12.6). Tienen los nombres de los participantes, así que envíalos solo a quien da mantenimiento a la app.
 - Lo que anotaste en los puntos marcados como *pendiente*.
 - Si algo fue confuso o lento para un voluntario, aunque haya funcionado.
 
