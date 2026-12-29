@@ -16,6 +16,8 @@ struct List {
     views: usize,
     /// The wheel does nothing.
     stuck: bool,
+    /// How many people the title leaves out.
+    uncounted: usize,
     /// What happens to the list right before a view, by its number.
     changes: Vec<(usize, Change)>,
 }
@@ -34,7 +36,16 @@ fn meeting(count: usize) -> Vec<Participant> {
 }
 
 fn fake(people: Vec<Participant>, sight: usize) -> Fake {
-    Fake(Mutex::new(List { people, sight, position: 0, wheels: 0, views: 0, stuck: false, changes: vec![] }))
+    Fake(Mutex::new(List {
+        people,
+        sight,
+        position: 0,
+        wheels: 0,
+        views: 0,
+        stuck: false,
+        uncounted: 0,
+        changes: vec![],
+    }))
 }
 
 impl Fake {
@@ -60,7 +71,7 @@ impl Panel for Fake {
         let first = usize::try_from(list.position / 6).unwrap();
         let mut people: Vec<_> = list.people.iter().skip(first).take(list.sight).cloned().collect();
         doubt_repeated(&mut people);
-        Ok(ParticipantList { people, total: Some(list.people.len()), unsure: false })
+        Ok(ParticipantList { people, total: Some(list.people.len() - list.uncounted), unsure: false })
     }
 
     async fn wheel(&self, notches: i32) -> Result<()> {
@@ -207,5 +218,36 @@ async fn somebody_who_joins_meanwhile_is_not_missed_in_silence() {
         // It may have ended before anybody joined.
         let joined = panel.list().people.len() == 51;
         assert!(!joined || !list.complete() || wanted("Nueva").is_in(&list), "joined before view {when}");
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_the_list_is_seen_even_if_the_count_is_reached_before() {
+    // Somebody already seen leaves and somebody else joins at the end: the title says the same.
+    let replaced: Change = |people| {
+        people.remove(2);
+        people.push(person("Nueva"));
+    };
+    for sight in [3, 5, 10, 20] {
+        for when in 1..30 {
+            let panel = fake(meeting(50), sight);
+            panel.list().changes = vec![(when, replaced)];
+            let list = panel.find(&mut Memory::default(), Wanted::Everybody).await;
+            let joined =
+                wanted("Nueva").is_in(&ParticipantList { people: panel.list().people.clone(), ..list.clone() });
+            let missed = joined && !wanted("Nueva").is_in(&list);
+            assert!(!(list.complete() && missed), "{sight} in sight, change before view {when}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_title_that_says_less_people_hides_nobody() {
+    for sight in [3, 5, 20] {
+        let panel = fake(meeting(50), sight);
+        panel.list().uncounted = 4;
+        let list = panel.find(&mut Memory::default(), Wanted::Everybody).await;
+        assert!(wanted("P49").is_in(&list), "{sight} in sight");
+        assert!(!list.complete(), "the count does not fit, so nobody is said to be missing");
     }
 }

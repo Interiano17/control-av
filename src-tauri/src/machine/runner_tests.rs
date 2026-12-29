@@ -2109,6 +2109,26 @@ async fn somebody_who_joins_later_is_found_out_of_sight() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn somebody_who_joins_after_others_left_is_not_said_to_be_missing() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.engine.prepare(&["Pedro Salas".into()]).await.unwrap();
+    let mut people = lab.system.simulator_state().participants;
+    let pedro = Participant { id: "pedro".into(), name: "Pedro Salas".into(), ..people[1].clone() };
+    // Somebody leaves, and the title says one less.
+    people.remove(3);
+    lab.system.set_participants(people.clone());
+    wait_seconds(&lab, 4).await;
+    // With the new one it says the same as at the beginning.
+    people.push(pedro);
+    lab.system.set_participants(people);
+    wait_seconds(&lab, 4).await;
+    assert_eq!(lab.engine.snapshot().slots[0].status, crate::names::SlotStatus::OutOfSight, "not looked for yet");
+    wait_seconds(&lab, 14).await;
+    assert!(lab.engine.snapshot().slots[0].ready().is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn somebody_who_leaves_out_of_sight_stops_being_ready() {
     let lab = Lab::new();
     lab.system.set_in_sight(2);
@@ -2955,6 +2975,17 @@ fn written(lab: &Lab) -> String {
 fn lines(text: &str, tag: &str) -> Vec<String> {
     let tag = format!(" [{tag}] ");
     text.lines().filter_map(|line| line.split_once(&tag)).map(|(_, text)| text.into()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_file_says_how_going_through_the_list_went_without_names() {
+    let lab = Lab::new();
+    lab.system.set_in_sight(2);
+    lab.engine.prepare(&["Nadie Así".into()]).await.unwrap();
+    wait_seconds(&lab, 10).await;
+    let trips = || written(&lab).lines().filter(|line| line.contains("Lista de Zoom recorrida")).count();
+    assert_eq!(trips(), 1, "once each time it is gone through, not each time it is read");
+    assert!(written(&lab).contains("Lista de Zoom recorrida: el título dice 6, vistas 6, completa"));
 }
 
 #[tokio::test(start_paused = true)]

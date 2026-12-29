@@ -341,6 +341,7 @@ La lista de participantes no debe caber en el panel. Zoom no deja hacerlo tan ba
 - [ ] Luego **¿Está destacado?** con alguien que esté al final de la lista. Anota cuánto tarda.
 - [ ] Cuando eso funcione, y en un momento que no afecte la reunión, una **asignación** completa.
   - Al **Preparar** dice "Buscando en la lista de Zoom…" y encuentra a las personas.
+  - Prueba también con alguien que esté **al final** de la lista. Si dice "No está en la reunión con ese nombre", espera 30 segundos por si cambia y busca en el registro del día la línea "Lista de Zoom recorrida": dice el número del título, cuántas personas vio la app y si la lista quedó completa.
   - Si alguien apaga o enciende su cámara, la app lo nota en unos segundos, moviendo la lista si hace falta.
   - Con la asignación en las teles, la app mueve la lista cada 10 segundos. Anota si le estorba a quien usa el panel.
 

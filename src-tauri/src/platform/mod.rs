@@ -186,9 +186,10 @@ pub struct ParticipantList {
 }
 
 impl ParticipantList {
-    /// Only then somebody who is not in it is not in the meeting.
+    /// Only then somebody who is not in it is not in the meeting. More people than Zoom says is not
+    /// complete either: somebody left or was counted twice, and may be in the place of another one.
     pub fn complete(&self) -> bool {
-        !self.unsure && self.total.is_some_and(|total| self.people.len() >= total)
+        !self.unsure && self.total == Some(self.people.len())
     }
 }
 

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use tokio::time::Instant;
 
 use super::*;
+use crate::log_file::Kind;
 use crate::names::SlotStatus;
 use crate::platform::zoom_search::Wanted;
 use crate::platform::{PlatformError, ZoomController};
@@ -29,19 +30,27 @@ pub struct Roster {
     /// The "Preparar" it was made for.
     preparation: u64,
     list: ParticipantList,
-    /// When the whole list was gone through, and how many people Zoom said there were.
-    scanned: (Instant, Option<usize>),
+    /// When the whole list was gone through.
+    scanned: Instant,
+    /// Since then somebody came or left, so the ones out of sight may be others.
+    changed: bool,
     seen: HashMap<String, Instant>,
 }
 
 impl Roster {
     fn new(preparation: u64, list: ParticipantList, now: Instant) -> Self {
         let seen = list.people.iter().map(|person| (person.id.clone(), now)).collect();
-        Self { preparation, scanned: (now, list.total), list, seen }
+        Self { preparation, scanned: now, changed: false, list, seen }
     }
 
     /// Brings up to date the ones in sight.
     fn see(&mut self, view: &ParticipantList, now: Instant) {
+        let is_new = |person: &Participant| self.list.people.iter().all(|other| other.id != person.id);
+        // The number may go back to what it was with other people, so what was seen once is remembered.
+        if view.total != self.list.total || view.people.iter().any(is_new) {
+            self.changed = true;
+            self.list.unsure = true;
+        }
         self.list.total = view.total;
         for person in &view.people {
             self.seen.insert(person.id.clone(), now);
@@ -58,6 +67,13 @@ impl Roster {
         }
     }
 
+    /// How going through the list went, without names: it tells a wrong name from a list seen by halves.
+    fn summary(&self) -> String {
+        let total = self.list.total.map_or("no se sabe cuántas".into(), |total| total.to_string());
+        let end = if self.list.complete() { "completa" } else { "incompleta" };
+        format!("Lista de Zoom recorrida: el título dice {total}, vistas {}, {end}", self.list.people.len())
+    }
+
     fn forget(&mut self, id: &str) {
         self.list.people.retain(|person| person.id != id);
         self.list.unsure = true;
@@ -65,9 +81,8 @@ impl Roster {
 
     /// Whether to go through the whole list again, because somebody is missing.
     fn needs_scan(&self, slots: &[Slot], now: Instant) -> bool {
-        let (when, total) = self.scanned;
-        let wait = if total == self.list.total { ANYWAY } else { AFTER_CHANGE };
-        slots.iter().any(Slot::is_missing) && now - when >= wait
+        let wait = if self.changed { AFTER_CHANGE } else { ANYWAY };
+        slots.iter().any(Slot::is_missing) && now - self.scanned >= wait
     }
 
     /// The person of the assignment not seen for the longest time, if it is time to look again.
@@ -197,11 +212,15 @@ impl Engine {
             (inner.config.clone(), inner.names.clone(), inner.chosen.clone(), inner.preparation)
         };
         let who = |people: &[Participant]| resolve(&names, &chosen, people);
+        let scanned = roster.as_ref().map(|roster| roster.scanned);
         let read = tokio::select! {
             read = read_people(zoom.as_ref(), &config, preparation, &who, &mut roster) => read,
             () = &mut interrupted => return,
         };
         self.inner().measure_reading(&read);
+        if let Some(roster) = roster.as_ref().filter(|roster| Some(roster.scanned) != scanned) {
+            self.log_file.write(Kind::Note, &roster.summary());
+        }
         let due = Instant::now() + read.rest();
         let (list, problem) = match read.people {
             Ok((list, problem)) => (Some(list), problem),

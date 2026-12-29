@@ -227,14 +227,18 @@ async fn go_down(panel: &dyn Panel, memory: &mut Memory, top: ParticipantList, w
     }
     let total_before = top.total;
     let mut total = top.total;
+    let mut same_total = true;
     let mut seen = Seen::new(&top);
     let mut page = top.people.len();
     let mut still = 0;
     // Once a step was too long, none of this trip is longer than what came after it.
     let mut longest = MAX_NOTCHES;
     for _ in 0..MAX_STEPS {
-        // Without anything new twice in a row, it is the end. Once may be Zoom taking its time.
-        if still == 2 || total.is_some_and(|total| seen.people.len() >= total) {
+        // Without anything new twice in a row, it is the end. Once may be Zoom taking its time, unless
+        // everybody was already counted. The count alone is not the end: somebody seen above may have
+        // left, and the ones who joined are below.
+        let counted = total.is_some_and(|total| seen.people.len() >= total);
+        if still == 2 || (still == 1 && counted) {
             break;
         }
         let mut notches = memory.notches_for(page as f64 * PAGE_PART).unwrap_or(FIRST_NOTCHES).clamp(1, longest);
@@ -261,6 +265,7 @@ async fn go_down(panel: &dyn Panel, memory: &mut Memory, top: ParticipantList, w
             longest = half;
         };
         total = next.total;
+        same_total &= total == total_before;
         page = next.people.len();
         let new = seen.add(&next, moved);
         // After going back up there is more below, even if nothing new is in sight yet.
@@ -271,7 +276,7 @@ async fn go_down(panel: &dyn Panel, memory: &mut Memory, top: ParticipantList, w
             memory.learn(rows, notches);
         }
     }
-    let clear = seen.in_order && total == total_before && !seen.maybe_moved();
+    let clear = seen.in_order && same_total && !seen.maybe_moved();
     let mut people = seen.people;
     doubt_repeated(&mut people);
     Ok(Trip::Finished { list: ParticipantList { people, total, unsure: false }, clear })
