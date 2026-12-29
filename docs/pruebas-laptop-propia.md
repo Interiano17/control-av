@@ -103,6 +103,7 @@ Si algo sale en rojo, anota el texto exacto.
 - [ ] **Cierra OBS y vuelve a abrirlo.** Cada captura toma su ventana correcta, no las dos la misma.
 - [ ] **Desactiva y vuelve a activar "Usar monitores duales"** en Zoom, o sal de la reunión y vuelve a entrar. La app le vuelve a poner el título a la segunda ventana en unos 2 segundos, y lo anota.
 - [ ] Al **cerrar la app**, la segunda ventana se queda con su título "Zoom Reunión - Teles".
+- [ ] **El título durante un botón:** Zoom le quita el título a la segunda ventana varias veces en los segundos después de destacar o quitar un destacado. **Poner discursante**, **Quitar imagen** e **Iniciar asignación** (este solo si la asignación usa la segunda ventana) se lo vuelven a poner antes de revisarla. Se comprueba en los puntos 6 y 7.3.
 
 **Ventana multimedia de JW Library:**
 - [ ] Con la app abierta, la multimedia pasa a llamarse **"JW Library - Teles"** en unos 2 segundos, y el registro lo anota. La principal sigue llamándose "JW Library".
@@ -177,6 +178,15 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
   - el proyector muestra otra vez al discursante.
   - *Pendiente de la especificación:* ¿el discursante sigue viéndose bien, o habría que volver a destacarlo? ¿El anclado se mantuvo con la cámara encendida?
 - [ ] Repite **Mostrar imagen → Quitar imagen** dos o tres veces seguidas: siempre sale igual.
+- [ ] **El título de la segunda ventana** (arreglo del 2026-12-28; antes "Quitar imagen" falló 5 de 5 veces):
+  - Haz **Mostrar imagen → Quitar imagen** unas **10 veces**: 5 esperando unos 15 segundos entre los dos botones y 5 pulsando **Quitar imagen** en cuanto se habilite. Anota cuántas fallan. Las 10 deben terminar en "Mostrando discursante".
+  - Mira el proyector en cada una: debe mostrar la **segunda** ventana de Zoom, nunca la principal.
+  - Si alguna falla con "todavía no se llama…", las teles deben seguir en JW Library. Anota la hora. Puede pasar si Zoom quita el título justo entre ponerlo y revisarlo; falta saber cada cuánto.
+  - Al final, copia lo que salga en PowerShell. **Puede tener nombres:** revísalo antes de enviarlo.
+
+    ```powershell
+    Select-String -Path "$env:APPDATA\com.controlav.app.trial\logs\*.txt" -Pattern "se llamaba|Falló|Acción «|Paso «"
+    ```
 - [ ] **Terminar discurso:** el proyector muestra JW Library.
 - [ ] Cada paso queda anotado en el registro, con su hora.
 - [ ] *Opcional (pendiente):* compara con la otra forma, dejar OBS en la escena con la imagen y solo encender o apagar la cámara en Zoom. Anota cuál te parece más simple.
@@ -206,6 +216,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 
 ### 7.3 Qué ventana captura la asignación *(pendiente)*
 - [ ] Con dos destacados y **nadie anclado**, mira qué muestra la **segunda ventana** de Zoom: ¿a los dos? Mira también la principal. Anota cuál conviene para la fuente de la asignación.
+- [ ] **Si eliges la segunda ventana** para la asignación, repite **Iniciar asignación → Terminar asignación** unas 5 veces. Siempre debe empezar y mostrar la segunda ventana, aunque Zoom le quite el título al destacar.
 
 ---
 
@@ -298,7 +309,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 
 ## 12. Pruebas largas y finales
 
-- [ ] **12.1** Con la app abierta, cambia la vista de Zoom (galería y orador) y que alguien entre y salga. La segunda ventana conserva su título.
+- [ ] **12.1** Con la app abierta, cambia la vista de Zoom (galería y orador) y que alguien entre y salga. La segunda ventana conserva su título, o lo recupera en unos 2 segundos. Anota si lo pierde.
 - [ ] **12.2** Apaga y vuelve a conectar el monitor externo. La app dice que falta la pantalla de las teles y no hace nada en otra pantalla. Al reconectarlo, la vuelve a encontrar.
 - [ ] **12.3** Reinicia la laptop y abre todo de nuevo. La configuración sigue completa y "Revisar sistema" sale en verde.
 - [ ] **12.4** *(pendiente)* **Reunión larga:** deja la reunión y la app abiertas **una hora**, como dura una reunión. Al final, la segunda ventana sigue con su título. En **Lo que ha hecho la app**, anota cuántas veces tuvo que volver a ponérselo: es una sola línea por ventana, con "(N veces)".

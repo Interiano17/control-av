@@ -1105,10 +1105,9 @@ async fn the_system_check_reads_what_each_jw_capture_looks_for() {
 
 type Edit = fn(&MockSystem);
 /// What can be wrong with the second window of Zoom, and with the one of JW Library for the TVs.
-const SECOND_PROBLEMS: [(Edit, &str); 3] = [
+const SECOND_PROBLEMS: [(Edit, &str); 2] = [
     (|system| system.simulate(SimulatorChange::SecondWindowOpen { on: false }), "monitores duales"),
     (|system| system.minimize(SPEAKER_RENAMED, true), "minimizada"),
-    (reopen_second, SPEAKER_RENAMED),
 ];
 const JW_PROBLEMS: [(Edit, &str); 3] = [
     (|system| system.simulate(SimulatorChange::JwOpen { on: false }), "Ábrela"),
@@ -1220,6 +1219,124 @@ async fn a_window_that_closes_halfway_stops_before_changing_the_tvs() {
     assert!(message.contains("monitores duales"), "{message}");
     assert_eq!((remaining.len(), target), (1, Mode::SpeakerOnTv));
     assert_eq!(lab.on_tv(), SHOWS_JW);
+}
+
+/// Seen with the real Zoom on 2026-12-28: the button started with the title in place, and it was gone two
+/// seconds later, after taking the spotlight away.
+#[tokio::test(start_paused = true)]
+async fn an_image_is_hidden_even_if_zoom_takes_the_title_back() {
+    let lab = Lab::new();
+    lab.system.take_title_back();
+    lab.go_to(Mode::ImageShown).await;
+    lab.system.take_changes();
+    lab.run(Action::HideImage).await;
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
+    // Showing it had also changed a spotlight.
+    assert_eq!((renames(&lab), errors(&lab)), (2, 0), "before starting and before changing the TVs");
+}
+
+/// The buttons that need the title of the second window, with the settings that make them need it.
+fn need_the_title() -> [(Config, Mode, Action); 4] {
+    let mut chosen = Config::simulated();
+    chosen.zoom.assignment_window = crate::config::ZoomWindow::Second;
+    let mut same_source = Config::simulated();
+    same_source.obs.sources.assignment = same_source.obs.sources.speaker.clone();
+    [
+        (Config::simulated(), Mode::Idle, Action::PutSpeaker),
+        (Config::simulated(), Mode::ImageShown, Action::HideImage),
+        (chosen, Mode::AssignmentPreparing, Action::StartAssignment),
+        (same_source, Mode::AssignmentPreparing, Action::StartAssignment),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_gives_the_second_window_its_title_before_starting() {
+    for (config, mode, action) in need_the_title() {
+        let lab = Lab::with_config(config);
+        lab.go_to(mode).await;
+        reopen_second(&lab.system);
+        lab.system.take_changes();
+        lab.run(action).await;
+        assert!(!matches!(lab.state(), AppState::Error { .. }), "{action:?}: {:?}", lab.state());
+        assert_eq!((renames(&lab), errors(&lab)), (1, 0), "{action:?}");
+        let log = lab.engine.snapshot().log;
+        assert!(log.iter().any(|entry| entry.text.contains(&format!("y ahora «{SPEAKER_RENAMED}»"))), "{log:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_does_not_start_if_the_title_cannot_be_set() {
+    for (config, mode, action) in need_the_title() {
+        for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
+            let case = format!("{action:?} {kind:?}");
+            let lab = Lab::with_config(config.clone());
+            lab.go_to(mode).await;
+            reopen_second(&lab.system);
+            lab.system.take_changes();
+            let before = (lab.state(), lab.scene(), lab.system.spotlighted());
+            lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after: 0 }) });
+            let problem = lab.engine.run(action).await.unwrap_err();
+            assert!(problem.contains(SPEAKER_RENAMED), "{case}: {problem}");
+            assert!(title_problem(&lab).is_some(), "{case}: it is seen in red");
+            assert!(lab.system.take_changes().iter().all(|change| change.what == "rename"), "{case}");
+            assert_eq!((lab.state(), lab.scene(), lab.system.spotlighted()), before, "{case}");
+        }
+    }
+}
+
+/// The title comes back once, before starting, and the second time it cannot be set.
+#[tokio::test(start_paused = true)]
+async fn the_tvs_do_not_change_if_the_title_is_lost_halfway_and_cannot_be_set() {
+    let lab = Lab::new();
+    lab.go_to(Mode::ImageShown).await;
+    lab.system.take_title_back();
+    let fail = async {
+        // The scene is already changing, so the next thing is the title.
+        while lab.engine.snapshot().running.is_none_or(|step| step.number < 2) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    };
+    tokio::join!(lab.run(Action::HideImage), fail);
+    let AppState::Error { message, remaining, target, .. } = lab.state() else { panic!("{:?}", lab.state()) };
+    assert!(message.contains(SPEAKER_RENAMED), "{message}");
+    assert_eq!((remaining.len(), target), (1, Mode::SpeakerOnTv));
+    assert_eq!(lab.on_tv(), SHOWS_JW);
+    assert!(title_problem(&lab).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_buttons_that_do_not_show_the_second_window_leave_its_title() {
+    let ways = [
+        (Mode::SpeakerOnTv, Action::ShowImage),
+        (Mode::SpeakerOnTv, Action::EndSpeech),
+        (Mode::SpeakerOnTv, Action::Restore),
+        (Mode::SpeakerOnTv, Action::EndZoom),
+        // The main one is on the TVs.
+        (Mode::AssignmentPreparing, Action::StartAssignment),
+        (Mode::AssignmentLive, Action::EndAssignment),
+    ];
+    for (mode, action) in ways {
+        let lab = Lab::new();
+        lab.go_to(mode).await;
+        reopen_second(&lab.system);
+        lab.system.take_changes();
+        lab.run(action).await;
+        assert!(!matches!(lab.state(), AppState::Error { .. }), "{action:?}: {:?}", lab.state());
+        assert_eq!(renames(&lab), 0, "{action:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assignment_starts_even_if_zoom_takes_the_title_back() {
+    let [_, _, chosen, same_source] = need_the_title();
+    for ((config, ..), shows) in [(chosen, SHOWS_ASSIGNMENT), (same_source, SHOWS_SPEAKER)] {
+        let lab = Lab::with_config(config);
+        lab.system.take_title_back();
+        lab.go_to(Mode::AssignmentPreparing).await;
+        lab.run(Action::StartAssignment).await;
+        assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::AssignmentLive, shows));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2316,10 +2433,14 @@ async fn a_window_that_closes_later_is_noticed() {
     for (edit, expected) in SECOND_PROBLEMS {
         let lab = lab_in(Mode::SpeakerOnTv).await;
         edit(&lab.system);
-        // Opened again it gets its title back before anybody has to know.
         wait_seconds(&lab, 6).await;
-        assert_eq!(tv_problem(&lab).is_some(), expected != SPEAKER_RENAMED, "{expected}");
+        assert!(tv_problem(&lab).is_some(), "{expected}");
     }
+    // Opened again it gets its title back before anybody has to know.
+    let lab = lab_in(Mode::SpeakerOnTv).await;
+    reopen_second(&lab.system);
+    wait_seconds(&lab, 6).await;
+    assert_eq!(tv_problem(&lab), None);
     let minimize = |on: bool| async move |lab: &Lab| lab.system.minimize(SIMULATED_JW_MEDIA_TITLE, on);
     assert_warns(Mode::ImageShown, minimize(true), minimize(false), "sin minimizar").await;
     let minimize = |on: bool| async move |lab: &Lab| lab.system.minimize(ZOOM, on);

@@ -220,7 +220,7 @@ pub struct Engine {
     log_file: LogFile,
     people: Arc<Mutex<KnownPeople>>,
     tested: window_test::Moved,
-    /// Held while the second Zoom window gets its title.
+    /// Held while a window gets its title.
     naming: tokio::sync::Mutex<()>,
     /// Who is in the meeting, while an assignment is prepared in a big one. Held while reading it.
     roster: tokio::sync::Mutex<Option<Roster>>,
@@ -513,6 +513,7 @@ impl Engine {
 
         // Before anything changes, so the volunteer opens the window and presses again.
         if let Some(source) = needed {
+            self.name_zoom_window(&context, source).await;
             if let Err(problem) = check_window(&context, source).await {
                 self.note_time(&what, start_time, false);
                 return Err(self.reject(action, &problem));
@@ -554,7 +555,10 @@ impl Engine {
             let window = match step {
                 // It may have closed since the button was pressed. The last step of "Terminar con Zoom"
                 // already needs the one of JW Library.
-                Step::ShowOnTv(source) if action != Action::EndZoom => check_window(&context, source).await,
+                Step::ShowOnTv(source) if action != Action::EndZoom => {
+                    self.name_zoom_window(&context, source).await;
+                    check_window(&context, source).await
+                }
                 _ => Ok(()),
             };
             let result = match &window {
@@ -722,7 +726,8 @@ impl Engine {
         self.note_log_file();
     }
 
-    /// Titles that OBS needs, one window after the other. Never during a sequence.
+    /// Titles that OBS needs, one window after the other. Never during a sequence, which only calls
+    /// `name_zoom_window`.
     async fn name_windows(&self) {
         let Ok(_naming) = self.naming.try_lock() else { return };
         for role in [WindowRole::ZoomSecond, WindowRole::JwMedia] {
@@ -740,6 +745,18 @@ impl Engine {
             };
             self.note_title(role, title.trim(), result);
         }
+    }
+
+    /// Zoom takes the title back several times in the seconds after a spotlight changes. A sequence gives
+    /// it again just before looking at that window; `check_window` still decides whether it goes on.
+    async fn name_zoom_window(&self, context: &Context, source: TvSource) {
+        if !tv_windows::shows_second(&context.config, source) {
+            return;
+        }
+        let _naming = self.naming.lock().await;
+        let work = context.clone();
+        let result = guarded(async move { zoom_windows::name_second_window(&work.platform, &work.config).await }).await;
+        self.note_title(WindowRole::ZoomSecond, context.config.windows.zoom_second_title.trim(), result);
     }
 
     /// Each change is noted, and a problem only once while it lasts.

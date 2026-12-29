@@ -71,6 +71,8 @@ struct World {
     wheel_works: bool,
     /// Who is spotlighted, in the order it happened.
     spotlights: Vec<String>,
+    /// Whether the second window gets its own title back when a spotlight changes.
+    title_taken_back: bool,
     fault: Option<Fault>,
     changes: Vec<Change>,
 }
@@ -364,6 +366,7 @@ impl MockSystem {
                 first_row: 0,
                 wheel_works: true,
                 spotlights: vec![],
+                title_taken_back: false,
                 fault: None,
                 changes: Vec::new(),
             }),
@@ -571,6 +574,12 @@ impl MockSystem {
         self.world().wheel_works = false;
     }
 
+    /// From now on, each change of spotlight gives the second window the title it had when it opened.
+    #[cfg(test)]
+    pub fn take_title_back(&self) {
+        self.world().title_taken_back = true;
+    }
+
     /// The first row in sight in the panel.
     #[cfg(test)]
     pub fn first_row(&self) -> usize {
@@ -690,6 +699,11 @@ impl World {
                 self.spotlights.retain(|spotlighted| spotlighted != id);
             }
             _ => return Err(PlatformError::Other(format!("El Zoom simulado no sabe hacer «{option}»."))),
+        }
+        if self.title_taken_back {
+            if let Some(second) = self.desk.windows.iter_mut().find(|window| window.id == SECOND_WINDOW) {
+                second.title = second_window().title;
+            }
         }
         Ok(())
     }

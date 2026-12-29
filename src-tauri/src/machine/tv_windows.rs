@@ -22,23 +22,28 @@ fn without_title<T>(window: &str, title: &str) -> Result<T> {
     ))
 }
 
+/// Whether that source shows the second window of Zoom, the one that needs a title.
+pub fn shows_second(config: &Config, source: TvSource) -> bool {
+    let sources = &config.obs.sources;
+    match source {
+        TvSource::JwLibrary => false,
+        TvSource::Speaker => true,
+        // With the same source for both, OBS shows the one of the speaker whatever was chosen.
+        TvSource::Assignment => {
+            sources.get(TvSource::Assignment) == sources.get(TvSource::Speaker)
+                || config.zoom.assignment_window == ZoomWindow::Second
+        }
+    }
+}
+
 /// The window of that source is open, not minimized, and has the title that OBS looks for. Otherwise,
 /// or with any doubt, the error says what to do. What each capture looks for is in "Revisar sistema".
 pub async fn check(platform: &Platform, config: &Config, source: TvSource) -> Result<()> {
     within(LIMIT, async {
         match source {
             TvSource::JwLibrary => check_jw(platform, config).await,
-            TvSource::Speaker => check_second(platform, config).await,
-            TvSource::Assignment => {
-                let sources = &config.obs.sources;
-                // With the same source for both, OBS shows the one of the speaker whatever was chosen.
-                let same = sources.get(TvSource::Assignment) == sources.get(TvSource::Speaker);
-                if same || config.zoom.assignment_window == ZoomWindow::Second {
-                    check_second(platform, config).await
-                } else {
-                    check_main(platform, config).await
-                }
-            }
+            _ if shows_second(config, source) => check_second(platform, config).await,
+            _ => check_main(platform, config).await,
         }
     })
     .await
