@@ -103,7 +103,7 @@ Si algo sale en rojo, anota el texto exacto.
 - [ ] **Cierra OBS y vuelve a abrirlo.** Cada captura toma su ventana correcta, no las dos la misma.
 - [ ] **Desactiva y vuelve a activar "Usar monitores duales"** en Zoom, o sal de la reunión y vuelve a entrar. La app le vuelve a poner el título a la segunda ventana en unos 2 segundos, y lo anota.
 - [ ] Al **cerrar la app**, la segunda ventana se queda con su título "Zoom Reunión - Teles".
-- [ ] **El título durante un botón:** Zoom le quita el título a la segunda ventana varias veces en los segundos después de destacar o quitar un destacado. **Poner discursante**, **Quitar imagen** e **Iniciar asignación** (este solo si la asignación usa la segunda ventana) se lo vuelven a poner antes de revisarla. Se comprueba en los puntos 6 y 7.3.
+- [ ] **El título durante un botón:** Zoom le quita el título a la segunda ventana varias veces en los segundos después de destacar o quitar un destacado. **Poner discursante**, **Quitar imagen** e **Iniciar asignación** se lo vuelven a poner antes de cambiar las teles. Se comprueba en los puntos 6 y 7.3.
 
 **Ventana multimedia de JW Library:**
 - [ ] Con la app abierta, la multimedia pasa a llamarse **"JW Library - Teles"** en unos 2 segundos, y el registro lo anota. La principal sigue llamándose "JW Library".
@@ -217,6 +217,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ### 7.3 Qué ventana captura la asignación *(pendiente)*
 - [ ] Con dos destacados y **nadie anclado**, mira qué muestra la **segunda ventana** de Zoom: ¿a los dos? Mira también la principal. Anota cuál conviene para la fuente de la asignación.
 - [ ] **Si eliges la segunda ventana** para la asignación, repite **Iniciar asignación → Terminar asignación** unas 5 veces. Siempre debe empezar y mostrar la segunda ventana, aunque Zoom le quite el título al destacar.
+- [ ] **Si eliges la principal**, con su propia fuente: cierra y abre OBS, y haz **Iniciar asignación** con la segunda ventana también abierta. El proyector debe mostrar la **principal**, nunca la segunda. Repítelo unas 5 veces, reabriendo OBS cada vez: OBS solo busca la ventana la primera vez que la muestra. Si falla con "No se pudo poner el título", anota la hora.
 
 ---
 

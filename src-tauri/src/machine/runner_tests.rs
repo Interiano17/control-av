@@ -1235,8 +1235,9 @@ async fn an_image_is_hidden_even_if_zoom_takes_the_title_back() {
     assert_eq!((renames(&lab), errors(&lab)), (2, 0), "before starting and before changing the TVs");
 }
 
-/// The buttons that need the title of the second window, with the settings that make them need it.
-fn need_the_title() -> [(Config, Mode, Action); 4] {
+/// The buttons that need the title of the second window, with the settings of each one. The last one shows
+/// the main window, and OBS would not tell it apart from a second one with the same title.
+fn need_the_title() -> [(Config, Mode, Action); 5] {
     let mut chosen = Config::simulated();
     chosen.zoom.assignment_window = crate::config::ZoomWindow::Second;
     let mut same_source = Config::simulated();
@@ -1246,6 +1247,7 @@ fn need_the_title() -> [(Config, Mode, Action); 4] {
         (Config::simulated(), Mode::ImageShown, Action::HideImage),
         (chosen, Mode::AssignmentPreparing, Action::StartAssignment),
         (same_source, Mode::AssignmentPreparing, Action::StartAssignment),
+        (Config::simulated(), Mode::AssignmentPreparing, Action::StartAssignment),
     ]
 }
 
@@ -1306,14 +1308,12 @@ async fn the_tvs_do_not_change_if_the_title_is_lost_halfway_and_cannot_be_set() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_buttons_that_do_not_show_the_second_window_leave_its_title() {
+async fn the_buttons_that_do_not_show_a_window_of_zoom_leave_the_title() {
     let ways = [
         (Mode::SpeakerOnTv, Action::ShowImage),
         (Mode::SpeakerOnTv, Action::EndSpeech),
         (Mode::SpeakerOnTv, Action::Restore),
         (Mode::SpeakerOnTv, Action::EndZoom),
-        // The main one is on the TVs.
-        (Mode::AssignmentPreparing, Action::StartAssignment),
         (Mode::AssignmentLive, Action::EndAssignment),
     ];
     for (mode, action) in ways {
@@ -1329,14 +1329,34 @@ async fn the_buttons_that_do_not_show_the_second_window_leave_its_title() {
 
 #[tokio::test(start_paused = true)]
 async fn an_assignment_starts_even_if_zoom_takes_the_title_back() {
-    let [_, _, chosen, same_source] = need_the_title();
-    for ((config, ..), shows) in [(chosen, SHOWS_ASSIGNMENT), (same_source, SHOWS_SPEAKER)] {
+    let [_, _, chosen, same_source, main] = need_the_title();
+    for ((config, ..), shows) in [(chosen, SHOWS_ASSIGNMENT), (same_source, SHOWS_SPEAKER), (main, SHOWS_ASSIGNMENT)] {
         let lab = Lab::with_config(config);
         lab.system.take_title_back();
         lab.go_to(Mode::AssignmentPreparing).await;
+        lab.system.take_changes();
         lab.run(Action::StartAssignment).await;
         assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::AssignmentLive, shows));
+        let changes: Vec<_> = lab.system.take_changes().iter().map(|change| change.what).collect();
+        // Right before OBS looks for the window, and not only before starting.
+        assert_eq!(changes, ["spotlight", "add_spotlight", "rename", "show_source", "show_source"]);
+        assert_eq!(errors(&lab), 0);
     }
+}
+
+/// With the same title in both windows, OBS could show the second one.
+#[tokio::test(start_paused = true)]
+async fn an_assignment_in_the_main_window_stops_if_the_title_is_lost_halfway_and_cannot_be_set() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentPreparing).await;
+    lab.system.take_title_back();
+    // The two spotlights work, and the title is what fails.
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 2 }) });
+    lab.run(Action::StartAssignment).await;
+    let AppState::Error { message, remaining, target, .. } = lab.state() else { panic!("{:?}", lab.state()) };
+    assert!(message.contains(SPEAKER_RENAMED) && message.contains("principal"), "{message}");
+    assert_eq!((remaining.len(), target), (1, Mode::AssignmentLive));
+    assert_eq!(lab.on_tv(), SHOWS_JW);
 }
 
 #[tokio::test(start_paused = true)]

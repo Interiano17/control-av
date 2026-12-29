@@ -513,8 +513,7 @@ impl Engine {
 
         // Before anything changes, so the volunteer opens the window and presses again.
         if let Some(source) = needed {
-            self.name_zoom_window(&context, source).await;
-            if let Err(problem) = check_window(&context, source).await {
+            if let Err(problem) = self.ready_window(&context, source).await {
                 self.note_time(&what, start_time, false);
                 return Err(self.reject(action, &problem));
             }
@@ -555,10 +554,7 @@ impl Engine {
             let window = match step {
                 // It may have closed since the button was pressed. The last step of "Terminar con Zoom"
                 // already needs the one of JW Library.
-                Step::ShowOnTv(source) if action != Action::EndZoom => {
-                    self.name_zoom_window(&context, source).await;
-                    check_window(&context, source).await
-                }
+                Step::ShowOnTv(source) if action != Action::EndZoom => self.ready_window(&context, source).await,
                 _ => Ok(()),
             };
             let result = match &window {
@@ -747,16 +743,36 @@ impl Engine {
         }
     }
 
-    /// Zoom takes the title back several times in the seconds after a spotlight changes. A sequence gives
-    /// it again just before looking at that window; `check_window` still decides whether it goes on.
-    async fn name_zoom_window(&self, context: &Context, source: TvSource) {
-        if !tv_windows::shows_second(&context.config, source) {
-            return;
+    /// The window that is about to be on the TVs, with the titles that OBS needs to find it.
+    async fn ready_window(&self, context: &Context, source: TvSource) -> Result<(), String> {
+        let named = self.name_zoom_window(context, source).await;
+        check_window(context, source).await?;
+        // That check already looked at the title, but only if it is the second window that will be seen.
+        if tv_windows::shows_second(&context.config, source) {
+            return Ok(());
+        }
+        named.map_err(|problem| {
+            let title = context.config.windows.zoom_second_title.trim();
+            format!(
+                "No se pudo poner el título «{title}» a la segunda ventana de Zoom, y OBS podría mostrar esa en \
+                 lugar de la principal. {problem}"
+            )
+        })
+    }
+
+    /// Zoom takes the title back several times in the seconds after a spotlight changes, and then its two
+    /// windows have the same one. OBS could take the second for the main one, and it would keep it. So a
+    /// sequence gives the title again before showing either of them.
+    async fn name_zoom_window(&self, context: &Context, source: TvSource) -> Result<(), String> {
+        if source == TvSource::JwLibrary {
+            return Ok(());
         }
         let _naming = self.naming.lock().await;
         let work = context.clone();
         let result = guarded(async move { zoom_windows::name_second_window(&work.platform, &work.config).await }).await;
+        let named = result.clone().map(|_| ());
         self.note_title(WindowRole::ZoomSecond, context.config.windows.zoom_second_title.trim(), result);
+        named
     }
 
     /// Each change is noted, and a problem only once while it lasts.
