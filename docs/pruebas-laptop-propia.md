@@ -133,7 +133,7 @@ El estado debe estar en "Todo normal". Si no, pulsa **Restaurar**.
 
 ### 5.1 Leer
 - [ ] **Leer participantes** lista a los tres con su cámara (encendida o apagada), marca a la laptop y dice cuánto tardó.
-- [ ] El número coincide con el de "Participantes (N)" en Zoom.
+- [ ] El número coincide con el de "Participantes (N)" en Zoom. Saca al teléfono de la reunión, lee, vuelve a meterlo y lee otra vez: la app encuentra el panel aunque cambie el número de su título.
 - [ ] Apaga la cámara del teléfono y vuelve a leer: el teléfono sale con la cámara apagada. Vuelve a encenderla.
 - [ ] **Nadie sale "con dudas"**, y la laptop sale marcada como "(esta laptop)". Si alguien sale con dudas, copia el texto exacto de "Aviso". Si la app dice que **no reconoció a nadie**, copia ese mensaje completo: no lleva nombres.
 
@@ -312,22 +312,22 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **12.1** Con la app abierta, cambia la vista de Zoom (galería y orador) y que alguien entre y salga. La segunda ventana conserva su título, o lo recupera en unos 2 segundos. Anota si lo pierde.
 - [ ] **12.2** Apaga y vuelve a conectar el monitor externo. La app dice que falta la pantalla de las teles y no hace nada en otra pantalla. Al reconectarlo, la vuelve a encontrar.
 - [ ] **12.3** Reinicia la laptop y abre todo de nuevo. La configuración sigue completa y "Revisar sistema" sale en verde.
-- [ ] **12.4** *(pendiente)* **Reunión larga:** deja la reunión y la app abiertas **una hora**, como dura una reunión. Al final, la segunda ventana sigue con su título. En **Lo que ha hecho la app**, anota cuántas veces tuvo que volver a ponérselo: es una sola línea por ventana, con "(N veces)".
+- [ ] **12.4** *(pendiente)* **Prueba larga:** deja la reunión y la app abiertas **30 minutos**, lo máximo que se usa en una reunión: unos 10 en "Todo normal", 10 con una asignación preparada y 10 con ella en las teles. Al final, la segunda ventana sigue con su título. En **Lo que ha hecho la app**, anota cuántas veces tuvo que volver a ponérselo: es una sola línea por ventana, con "(N veces)".
 - [ ] **12.5** Al final, el caso 1 y el caso 2 completos una vez más, seguidos, sin Restaurar entre ellos.
 - [ ] **12.6 El archivo de registro.** Abre `%APPDATA%\com.controlav.app.trial\logs`: hay un archivo de texto por día. Tiene todo lo que salió en **Lo que ha hecho la app**, cada renombre por separado y cuánto tardó cada paso.
 - [ ] **12.7 Copiar informe.** Después de una asignación, pulsa **Copiar informe**, junto a **Lo que ha hecho la app**:
   - Lee el texto completo. Los participantes salen como "Persona 1", "Persona 2"…, y no aparece la contraseña de OBS. Anota cualquier nombre que se haya quedado.
   - Pulsa **Copiar** y pégalo en el Bloc de notas: está completo, con sus acentos. Si dice que no se pudo copiar, el texto debe quedar seleccionado y Ctrl+C debe funcionar.
-- [ ] **12.8 Tiempos para decidir los puntos R4 y R5 del análisis.** Hazlo después de la reunión larga, que además debe tener una asignación preparada un buen rato. En PowerShell:
+- [ ] **12.8 Tiempos.** Los puntos R4 y R5 del análisis están descartados, salvo que esto muestre un problema. Hazlo después de la prueba larga, con la app cerrada. En PowerShell:
 
   ```powershell
   Select-String -Path "$env:APPDATA\com.controlav.app.trial\logs\*.txt" -Pattern "Resumen de"
   ```
 
-  Sale una línea cada 10 minutos. Copia todas:
-  - **Revisiones automáticas** (R4): el promedio y el máximo de lo que tarda cada una. Se hacen cada 2 segundos.
+  Sale una línea cada 10 minutos y otra al cerrar la app. Copia todas:
+  - **Revisiones automáticas** (R4): el promedio y el máximo de lo que tarda cada una. Se hacen cada 2 segundos. Si el promedio pasa de 0.5 s, se reconsidera.
   - **Lecturas del panel de Zoom:** solo hay cuando se prepara una asignación o está en las teles.
-  - **Lecturas que agotaron su tiempo** (R5): cuántas veces Zoom no contestó. Si siempre es 0, R5 no hace falta.
+  - **Lecturas que agotaron su tiempo** (R5): cuántas veces Zoom no contestó. Si sale mayor que 0 varias veces, se reconsidera.
 
   Para ver lo que tardó cada botón y cada paso, busca `"Acción «|Paso «"` en lugar de `"Resumen de"`.
 
