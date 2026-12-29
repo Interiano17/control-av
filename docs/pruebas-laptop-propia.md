@@ -135,7 +135,7 @@ El estado debe estar en "Todo normal". Si no, pulsa **Restaurar**.
 - [ ] **Leer participantes** lista a los tres con su cámara (encendida o apagada), marca a la laptop y dice cuánto tardó.
 - [ ] El número coincide con el de "Participantes (N)" en Zoom. Saca al teléfono de la reunión, lee, vuelve a meterlo y lee otra vez: la app encuentra el panel aunque cambie el número de su título.
 - [ ] Apaga la cámara del teléfono y vuelve a leer: el teléfono sale con la cámara apagada. Vuelve a encenderla.
-- [ ] **Nadie sale "con dudas"**, y la laptop sale marcada como "(esta laptop)". Si alguien sale con dudas, copia el texto exacto de "Aviso". Si la app dice que **no reconoció a nadie**, copia ese mensaje completo: no lleva nombres.
+- [ ] **Nadie sale "con dudas"**, y **solo** la laptop sale marcada como "(esta laptop)". Mueve la lista de Zoom arriba y abajo y lee otra vez: debe seguir siendo una sola. Si sale más de una, o ninguna, anótalo. Si alguien sale con dudas, copia el texto exacto de "Aviso". Si la app dice que **no reconoció a nadie**, copia ese mensaje completo: no lleva nombres.
 
 ### 5.2 Actuar
 En "Persona que se prueba", elige el **teléfono**:

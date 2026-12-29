@@ -226,6 +226,35 @@ fn only_the_mark_after_the_name_is_this_laptop() {
 }
 
 #[test]
+fn a_mark_that_the_row_does_not_say_is_not_this_laptop() {
+    // Read on a laptop: Zoom showed one mark and MSAA gave it in the rows of other people too.
+    let stale = |row: Row| {
+        let mut row = row.node();
+        row.children[0].children[1].children[0].children.push(text("(Anfitrión, yo)"));
+        row
+    };
+    let rows = vec![
+        person("Sala Norte").role("(Anfitrión, yo)").camera(true).node(),
+        stale(person("Rosa Pineda")),
+        stale(person("Tablet Ruiz").role("(Coanfitrión)").camera(true)),
+        stale(person("Ana (yo)")),
+        person("Luis Prado").node(),
+    ];
+    let people = participants(&panel(rows), &ZoomConfig::default()).unwrap();
+    assert_eq!(
+        summary(&people),
+        [
+            ("Sala Norte", true, true),
+            ("Rosa Pineda", false, false),
+            ("Tablet Ruiz", false, true),
+            ("Ana (yo)", false, false),
+            ("Luis Prado", false, false)
+        ]
+    );
+    assert!(people.iter().all(|person| person.doubt.is_none()));
+}
+
+#[test]
 fn commas_and_camera_words_in_a_name_do_not_confuse_it() {
     let people = read(&[person("Vídeo activado").camera(false), person("Ana, de Lima").camera(true)]);
     assert_eq!(summary(&people), [("Vídeo activado", false, false), ("Ana, de Lima", false, true)]);

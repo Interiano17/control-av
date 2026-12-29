@@ -215,6 +215,12 @@ fn has_mark(text: &str, mark: &str) -> bool {
     text.split(',').any(|word| same_text(word, mark))
 }
 
+/// ", (Anfitrión, yo), Vídeo activado" gives "Anfitrión, yo".
+fn role(said: &str) -> Option<&str> {
+    let rest = said.trim_start_matches([',', ' ']).strip_prefix('(')?;
+    rest.split_once(')').map(|(role, _)| role)
+}
+
 fn read_row(row: &Node, texts: &ZoomConfig) -> Option<Participant> {
     let mut found = Vec::new();
     inside(row, &mut found);
@@ -246,11 +252,14 @@ fn read_row(row: &Node, texts: &ZoomConfig) -> Option<Participant> {
             first.unwrap_or(menu)
         }
     };
-    let me = shown.iter().skip(place.unwrap_or(0) + 1).any(|text| has_mark(text, texts.me_marker.trim()));
-
-    // The row says it in its own name, after the name of the person, and only an open camera has a
-    // button to stop it.
+    // What the row says in its own name, after the name of the person.
     let said = row.name.trim().strip_prefix(name).unwrap_or(&row.name);
+    // MSAA may also give a mark that Zoom does not show in this row, so its own name must say it too.
+    let marker = texts.me_marker.trim();
+    let me = shown.iter().skip(place.unwrap_or(0) + 1).any(|text| has_mark(text, marker))
+        && role(said).is_some_and(|role| has_mark(role, marker));
+
+    // Only an open camera has a button to stop it.
     let says = |text: &str| said.split(',').any(|part| same_text(part, text));
     let (on, off) = (says(&texts.video_on), says(&texts.video_off));
     let button = found.iter().any(|node| node.kind == Kind::Button && same_text(&node.name, &texts.stop_video));
