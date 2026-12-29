@@ -109,11 +109,13 @@ Empieza vacía. En **Configuración**:
 1. Elige las pantallas por su posición y escribe cuántas debe haber.
 2. Elige el **programa del timer**. Sin su pantalla y su programa, la app no mueve ninguna ventana. Si el equipo no tiene timer, marca la casilla que lo dice; solo existe en esta versión.
 3. Escribe los datos de OBS, guarda y vuelve a entrar para elegir las escenas.
-4. Abre las ventanas de Zoom y de JW Library, y elígelas de la lista de ventanas abiertas. Si una parte del título cambia cada vez, bórrala. La ventana multimedia de JW Library debe estar en la pantalla de las teles y la principal en otra. La app le pone el título «JW Library - Teles», que se elige en todas las fuentes de OBS que la capturan.
+4. Abre las ventanas de Zoom y de JW Library, y elígelas de la lista de ventanas abiertas. Si una parte del título cambia cada vez, bórrala. La ventana multimedia de JW Library debe estar en la pantalla de las teles y la principal en otra. La app le pone el título «JW Library - Teles», que se elige en todas las fuentes de OBS que la capturan. A la segunda ventana de Zoom le pone «Zoom Reunión - Teles», y la fuente del discursante debe buscar ese título.
 5. Revisa las **teclas rápidas**. Mientras la app esté abierta, esas teclas dejan de funcionar en los demás programas. Deja vacías las que no quieras usar. Sin Ctrl ni Alt solo se aceptan F1 a F24. Evita Ctrl+Alt con números o letras: en un teclado en español equivale a AltGr, y dejarías de poder escribir símbolos como @.
 6. Usa **Revisar sistema** para ver qué falta.
 
 El panel **Probar ventanas**, abajo en la pantalla principal, pone encima, mueve y regresa una sola ventana. También dice qué ventana ve la app en las teles.
+
+El panel **Probar Zoom** lee la lista de participantes y dice cuánto tardó. También prueba una sola acción con una persona: ver si está destacada, destacarla, añadirla o quitarle el destacado. Las acciones solo funcionan cuando el estado es «Todo normal».
 
 En desarrollo, lo mismo se abre así:
 
