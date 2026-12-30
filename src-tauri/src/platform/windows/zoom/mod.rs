@@ -421,7 +421,7 @@ impl Zoom {
         let forbidden = zoom_panel::forbidden_screens(&self.displays.list().await?, config, true)?;
         match zoom_panel::touches_forbidden(area, &forbidden) {
             Some(what) => Err(other(format!(
-                "El menú de Zoom se abrió sobre la pantalla de {what}. Pon el panel de participantes más al centro del monitor del equipo AV."
+                "El menú de Zoom se abrió sobre la pantalla {what}. Aleja el panel de participantes de ese borde."
             ))),
             None => Ok(()),
         }

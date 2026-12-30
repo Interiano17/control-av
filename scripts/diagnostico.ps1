@@ -821,7 +821,7 @@ $guide = [ordered]@{
             'Esta laptop en la reunión como anfitrión, con "Usar monitores duales" activado.'
             'La ventana multimedia de JW Library mostrando una imagen en las teles.'
             'La segunda ventana de Zoom también en las teles.'
-            'El panel de participantes separado ("Separar") y en el monitor del equipo AV.'
+            'El panel de participantes separado ("Separar"), donde no toque las teles ni el timer.'
             'La cámara de OBS encendida en Zoom. Ningún menú abierto.'
         )
     }

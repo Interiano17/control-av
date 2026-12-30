@@ -7,7 +7,6 @@
     ["tv", "Teles"],
     ["timer", "Timer (no se toca)"],
     ["app", "Esta app (laptop)"],
-    ["operator", "Monitor del equipo AV"],
   ] as const;
 
   const bounds = $derived.by(() => {

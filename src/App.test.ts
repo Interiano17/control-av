@@ -509,11 +509,10 @@ const anyWindow = { title: "", process: "", className: "" };
 const config: Config = {
   displays: {
     app: 1,
-    operator: 2,
     timer: 3,
     tv: 4,
     expectedCount: 4,
-    monitors: { app: "a", operator: "", timer: "", tv: "gone" },
+    monitors: { app: "a", timer: "", tv: "gone" },
   },
   obs: {
     host: "localhost",

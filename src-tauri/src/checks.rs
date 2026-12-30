@@ -13,9 +13,8 @@ use crate::machine::jw_windows::{media_window, JW_MEDIA_MISSING};
 use crate::machine::sequences::{own_participant, within, Context};
 use crate::machine::zoom_windows::second_window;
 use crate::platform::timer_guard::{same_program, TimerGuard};
-use crate::platform::{
-    CaptureTarget, Display, Platform, PlatformError, Result, Source, WindowRef, ZoomController, ZoomUse,
-};
+use crate::platform::zoom_panel;
+use crate::platform::{CaptureTarget, Platform, PlatformError, Result, Source, WindowRef, ZoomController, ZoomUse};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -307,19 +306,13 @@ async fn open_window(platform: &Platform, pattern: &WindowPattern, closed: &str)
     platform.windows.find(pattern).await?.ok_or_else(|| PlatformError::Other(closed.into()))
 }
 
-async fn check_window(
-    platform: &Platform,
-    pattern: &WindowPattern,
-    find: impl Fn(&[Display]) -> Result<Display>,
-    place: &str,
-    closed: &str,
-) -> Result<String> {
+async fn check_on_tvs(platform: &Platform, config: &Config, pattern: &WindowPattern, closed: &str) -> Result<()> {
     let window = open_window(platform, pattern, closed).await?;
-    let display = find(&platform.displays.list().await?)?.index;
+    let display = config.displays.find_tv(&platform.displays.list().await?)?.index;
     if platform.windows.placement(&window).await?.display != display {
-        return Err(PlatformError::Other(format!("Está abierta, pero debe estar en {place} (pantalla {display}).")));
+        return Err(PlatformError::Other(format!("Está abierta, pero debe estar en las teles (pantalla {display}).")));
     }
-    Ok(format!("En {place}"))
+    Ok(())
 }
 
 /// The one for the TVs, with the title that OBS looks for.
@@ -352,10 +345,10 @@ async fn check_second_zoom_window(platform: &Platform, config: &Config) -> Resul
     let closed = "No está abierta. En Zoom, activa «Usar monitores duales».";
     // Any doubt about which one it is goes before where it is.
     let second = if pattern.is_empty() { None } else { second_window(platform, config).await? };
-    let place = check_window(platform, &pattern, |all| config.displays.find_tv(all), "las teles", closed).await?;
+    check_on_tvs(platform, config, &pattern, closed).await?;
     let title = config.windows.zoom_second_title.trim();
     match second {
-        Some(window) if window.title == title => Ok(format!("{place}, con el título «{title}»")),
+        Some(window) if window.title == title => Ok(format!("En las teles, con el título «{title}»")),
         Some(window) => Err(PlatformError::Other(format!(
             "Se llama «{}» y debe llamarse «{title}», para que OBS la distinga. La app se lo pone sola; si no lo logra, el registro dice por qué.",
             window.title
@@ -431,16 +424,11 @@ async fn check_menu(platform: &Platform, config: &Config) -> Result<String> {
     ))
 }
 
-/// On the monitor of the AV equipment, and the app understands what it says.
+/// On any screen where the app may use it, and the app understands what it says.
 async fn check_panel(platform: &Platform, config: &Config) -> Result<String> {
-    let place = check_window(
-        platform,
-        &config.windows.pattern(WindowRole::ZoomParticipants),
-        |all| config.displays.find_operator(all),
-        "el monitor del equipo AV",
-        "No está abierto. En Zoom, abre «Participantes» y sepáralo con «Separar».",
-    )
-    .await?;
+    let (windows, displays) = (platform.windows.as_ref(), platform.displays.as_ref());
+    let panel = zoom_panel::locate(windows, displays, config, platform.trial).await?;
+    let place = format!("Abierto, en la pantalla {}", windows.placement(&panel).await?.display);
     let Some(zoom) = &platform.zoom else { return Ok(place) };
     let list = zoom.participants(config).await?;
     let people = &list.people;

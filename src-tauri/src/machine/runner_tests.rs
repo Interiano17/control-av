@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::checks::{CheckItem, CheckStatus, Light};
 use crate::config::ShortcutConfig;
+use crate::platform::desk::Area;
 use crate::platform::mock::{
     display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
     SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_OBS,
@@ -1541,7 +1542,7 @@ async fn with_any_doubt_no_projector_is_opened_or_closed() {
     assert!(status == CheckStatus::Problem && detail.contains("pantalla 2"), "{detail}");
     lab.run(Action::EndZoom).await;
     lab.assert_zoom_ended();
-    assert_eq!(lab.engine.windows().await.unwrap().iter().filter(|window| window.display == Some(2)).count(), 3);
+    assert_eq!(lab.engine.windows().await.unwrap().iter().filter(|window| window.display == Some(2)).count(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1824,9 +1825,41 @@ async fn a_doubt_about_our_row_stops_before_spotlighting() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_panel_may_be_on_any_screen_away_from_the_tvs_and_the_timer() {
+    let lab = Lab::new();
+    let place = |screen: u32| Area { x: display(screen).x + 100, y: 100, width: 400, height: 400 };
+    for (screen, expected) in [(1, None), (2, None), (3, Some("del timer")), (4, Some("de las teles"))] {
+        lab.system.move_panel(place(screen), false);
+        let (status, detail) = lab.check(&lab.check_system().await, "Panel de participantes");
+        match expected {
+            None => assert!(
+                status == CheckStatus::Ok && detail.starts_with(&format!("Abierto, en la pantalla {screen}. Lee")),
+                "{detail}"
+            ),
+            Some(what) => assert!(status == CheckStatus::Problem && detail.contains(what), "{detail}"),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_controls_of_the_timer_may_be_next_to_zoom() {
+    let lab = Lab::new();
+    let place = Area { x: display(1).x, y: 0, width: 500, height: 1000 };
+    lab.system.open_window(floating(30, "Timer (control)", &Config::simulated().timer.program, place));
+    let items = lab.check_system().await;
+    assert!(items.iter().all(|item| item.status == CheckStatus::Ok), "{items:?}");
+    lab.go_to(Mode::AssignmentLive).await;
+    lab.run(Action::EndAssignment).await;
+    lab.assert_normal();
+    lab.run(Action::EndZoom).await;
+    lab.assert_zoom_ended();
+    assert!(lab.system.take_changes().iter().all(|change| !change.displays.contains(&3)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_panel_on_the_tvs_is_not_read() {
     let lab = Lab::new();
-    lab.system.move_panel(crate::platform::desk::Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
+    lab.system.move_panel(Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
     let panel = lab.check_system().await.into_iter().find(|item| item.label == "Panel de participantes");
     assert!(panel.is_some_and(|item| item.status == CheckStatus::Problem));
     lab.engine.prepare(&["Carlos Méndez".into()]).await.unwrap();
@@ -1886,7 +1919,7 @@ async fn the_zoom_test_spotlights_one_person_and_checks_it() {
 async fn nothing_is_done_in_zoom_with_the_panel_on_the_tvs() {
     let lab = Lab::trial();
     lab.go_to(Mode::SpeakerOnTv).await;
-    lab.system.move_panel(crate::platform::desk::Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
+    lab.system.move_panel(Area { x: display(4).x + 50, y: 50, width: 400, height: 400 }, false);
     lab.run(Action::ShowImage).await;
     let AppState::Error { step, message, .. } = lab.state() else { panic!("it should stop") };
     assert_eq!(step, "Destacar nuestra cámara en Zoom");

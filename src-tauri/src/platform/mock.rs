@@ -345,7 +345,7 @@ impl MockSystem {
                         jw_window(),
                         second_window(),
                         meeting(floating(MAIN_WINDOW, "Zoom principal (simulado)", SIMULATED_ZOOM, on(1, 40))),
-                        floating(PANEL_WINDOW, "Participantes (simulado)", SIMULATED_ZOOM, on(2, 900)),
+                        floating(PANEL_WINDOW, "Participantes (simulado)", SIMULATED_ZOOM, on(1, 900)),
                         store_app(floating(JW_MAIN_WINDOW, SIMULATED_JW, SIMULATED_JW, on(2, 40))),
                         full_screen(5, "Timer (simulado)", "Timer (simulado)", 3),
                     ],

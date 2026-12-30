@@ -53,7 +53,7 @@ Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
 ## 1. Configuración de la app
 
 Abre **Configuración**:
-- [ ] **Pantallas:** la laptop es la pantalla de la app y del equipo AV, y el monitor externo es la de las teles. Escribe que debe haber **2** pantallas.
+- [ ] **Pantallas:** la laptop es la pantalla de la app, y el monitor externo es la de las teles. Escribe que debe haber **2** pantallas.
 - [ ] **Timer:** marca **"Este equipo no tiene timer"**.
 - [ ] **OBS:** escribe la dirección, el puerto y la contraseña, y guarda. Vuelve a entrar y elige las tres escenas y las tres fuentes de la escena del proyector: la de JW Library, la del discursante y la de la asignación.
 - [ ] **OBS cerrado:** cierra OBS y entra otra vez en Configuración. Junto a las escenas dice en rojo por qué no se pudieron leer, y lo que ya habías elegido sigue ahí, también después de guardar. Vuelve a abrir OBS.
@@ -81,7 +81,7 @@ Con OBS, Zoom (en la reunión) y JW Library abiertos, pulsa **Revisar sistema**.
   - OBS, Escenas de OBS, Cámara virtual de OBS, Fuentes del proyector, Proyector de OBS ("Abierto en las teles");
   - Capturas de Zoom en OBS y Capturas de JW Library en OBS;
   - Ventana principal de Zoom, Segunda ventana de Zoom, Ventana multimedia de JW Library;
-  - Reunión de Zoom, Panel de participantes, Nuestra cámara en Zoom;
+  - Reunión de Zoom, Panel de participantes ("Abierto, en la pantalla 1", con cuántos participantes lee), Nuestra cámara en Zoom;
   - **Menú de Zoom:** "Se abre y se cierra. Nuestra cámara no está destacada".
 - [ ] Mientras revisa, en Zoom se abre y se cierra solo el menú de la fila de la laptop. **No se elige nada.**
 - [ ] El ratón no se mueve.
@@ -156,7 +156,7 @@ En "Persona que se prueba", elige el **teléfono**:
 - [ ] **Persona con la cámara apagada:** con la cámara del teléfono apagada, **Destacar** no lo intenta y dice que la cámara está apagada.
 - [ ] **Panel tapado** *(pendiente)*: pon otra ventana encima del panel de participantes, sin minimizarlo, y pulsa **Leer participantes** y **¿Está destacado?**. Anota si funciona.
 - [ ] **Panel minimizado:** la app dice que no encuentra el panel o que está minimizado, y no hace nada en Zoom.
-- [ ] **Panel en las teles:** mueve el panel al monitor externo. La app no hace nada en Zoom y dice que hay que moverlo. Regrésalo.
+- [ ] **Panel en las teles:** mueve el panel al monitor externo. La app no hace nada en Zoom y dice que hay que moverlo, y "Revisar sistema" lo muestra en rojo. Regrésalo.
 - [ ] **Menú junto al borde** *(pendiente)*: pon el panel pegado al borde de la laptop que da al monitor externo y pulsa **¿Está destacado?**. Si el menú cae sobre las teles, la app lo cierra y pide mover el panel. Anota dónde se abrió el menú.
 - [ ] **Menú ya abierto:** abre a mano el menú de alguien y pulsa **¿Está destacado?**. La app no hace nada y lo dice.
 - [ ] **Nombres repetidos** (opcional): si puedes, pon a dos dispositivos el mismo nombre en Zoom. Esas dos personas salen "con dudas" y no aparecen en "Persona que se prueba".

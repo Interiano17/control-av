@@ -56,12 +56,12 @@ pub fn meeting_pattern(config: &Config) -> Result<WindowPattern> {
     Ok(pattern)
 }
 
-/// The screens where the app never uses Zoom, with how to name them. `trial` is whether this build
+/// The screens where the app never uses Zoom, with how to name them after "la pantalla". `trial` is whether this build
 /// lets a computer have no timer.
 pub fn forbidden_screens(screens: &[Display], config: &Config, trial: bool) -> Result<Vec<(Display, &'static str)>> {
-    let mut forbidden = vec![(config.displays.find_tv(screens)?, "las teles")];
+    let mut forbidden = vec![(config.displays.find_tv(screens)?, "de las teles")];
     if !(trial && config.timer.absent) {
-        forbidden.push((config.displays.find_timer(screens)?, "el timer"));
+        forbidden.push((config.displays.find_timer(screens)?, "del timer"));
     }
     Ok(forbidden)
 }
@@ -85,13 +85,13 @@ pub async fn locate(
         return Err(other(format!("Falta indicar en Configuración: {}.", role.label())));
     }
     let panel = windows.find(&pattern).await?.ok_or_else(|| {
-        other("No se encontró el panel de participantes de Zoom. Ábrelo, sepáralo con «Separar» y déjalo en el monitor del equipo AV.")
+        other("No se encontró el panel de participantes de Zoom. Ábrelo, sepáralo con «Separar» y déjalo donde no toque las teles ni el timer.")
     })?;
     let area = windows.placement(&panel).await?.area;
     let forbidden = forbidden_screens(&displays.list().await?, config, trial)?;
     if let Some(what) = touches_forbidden(area, &forbidden) {
         return Err(other(format!(
-            "El panel de participantes de Zoom toca la pantalla de {what}, y ahí la app no lo usa. Muévelo al monitor del equipo AV."
+            "El panel de participantes de Zoom toca la pantalla {what}, y ahí la app no lo usa. Muévelo a otra pantalla o aléjalo de ese borde."
         )));
     }
     Ok(panel)

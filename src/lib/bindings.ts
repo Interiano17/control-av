@@ -170,7 +170,6 @@ export type Display = {
 
 export type DisplayConfig = {
 	app: number,
-	operator: number,
 	/**  Never touched by the app. */
 	timer: number,
 	tv: number,
@@ -234,7 +233,6 @@ export type Mode = "idle" | "speakerOnTv" | "imageShown" | "assignmentPreparing"
 
 export type MonitorIds = {
 	app: string,
-	operator: string,
 	timer: string,
 	tv: string,
 };

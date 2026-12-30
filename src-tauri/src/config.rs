@@ -32,7 +32,6 @@ pub struct Config {
 #[serde(rename_all = "camelCase")]
 pub struct DisplayConfig {
     pub app: u32,
-    pub operator: u32,
     /// Never touched by the app.
     pub timer: u32,
     pub tv: u32,
@@ -44,24 +43,19 @@ pub struct DisplayConfig {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct MonitorIds {
     pub app: String,
-    pub operator: String,
     pub timer: String,
     pub tv: String,
 }
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        Self { app: 1, operator: 2, timer: 3, tv: 4, expected_count: 4, monitors: MonitorIds::default() }
+        Self { app: 1, timer: 3, tv: 4, expected_count: 4, monitors: MonitorIds::default() }
     }
 }
 
 impl DisplayConfig {
     pub fn find_tv(&self, displays: &[Display]) -> Result<Display, PlatformError> {
         find(displays, &self.monitors.tv, self.tv, "la pantalla de las teles")
-    }
-
-    pub fn find_operator(&self, displays: &[Display]) -> Result<Display, PlatformError> {
-        find(displays, &self.monitors.operator, self.operator, "el monitor del equipo AV")
     }
 
     pub fn find_timer(&self, displays: &[Display]) -> Result<Display, PlatformError> {
@@ -71,12 +65,7 @@ impl DisplayConfig {
     /// The numbers are only shown to people, so they follow the monitors that were chosen.
     pub fn update_numbers(&mut self, displays: &[Display]) {
         let ids = &self.monitors;
-        for (id, number) in [
-            (&ids.app, &mut self.app),
-            (&ids.operator, &mut self.operator),
-            (&ids.timer, &mut self.timer),
-            (&ids.tv, &mut self.tv),
-        ] {
+        for (id, number) in [(&ids.app, &mut self.app), (&ids.timer, &mut self.timer), (&ids.tv, &mut self.tv)] {
             if let Some(display) = displays.iter().find(|display| !id.is_empty() && display.id == *id) {
                 *number = display.index;
             }
@@ -487,7 +476,6 @@ impl Config {
             displays: DisplayConfig {
                 monitors: MonitorIds {
                     app: simulated_display_id(1),
-                    operator: simulated_display_id(2),
                     timer: simulated_display_id(3),
                     tv: simulated_display_id(4),
                 },
@@ -543,7 +531,7 @@ impl Config {
     /// Settings that make no sense and must not be saved.
     pub fn check_valid(&self) -> Result<(), String> {
         let displays = &self.displays;
-        if [displays.app, displays.operator, displays.timer, displays.tv].contains(&0) {
+        if [displays.app, displays.timer, displays.tv].contains(&0) {
             return Err("Los números de pantalla empiezan en 1.".into());
         }
         let ids = &displays.monitors;
@@ -558,9 +546,7 @@ impl Config {
             ("", "") => number == displays.timer && !self.timer.absent,
             (id, timer) => id == timer,
         };
-        if [(&ids.app, displays.app), (&ids.operator, displays.operator), (&ids.tv, displays.tv)]
-            .into_iter()
-            .any(|(id, number)| same_as_timer(id, number))
+        if [(&ids.app, displays.app), (&ids.tv, displays.tv)].into_iter().any(|(id, number)| same_as_timer(id, number))
         {
             return Err("La pantalla del timer no se puede usar para otra cosa.".into());
         }
