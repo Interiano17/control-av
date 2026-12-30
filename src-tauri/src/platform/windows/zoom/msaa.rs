@@ -15,6 +15,7 @@
 
 use core::ffi::c_void;
 use std::cell::RefCell;
+use std::sync::atomic::AtomicBool;
 
 use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::HWND;
@@ -30,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::OBJID_CLIENT;
 use crate::platform::desk::Area;
 use crate::platform::zoom_menu;
 use crate::platform::zoom_panel::{menu_owner, Kind, Node};
+use crate::platform::zoom_thread::given_up;
 use crate::platform::{PlatformError, Result};
 
 /// MSAA's "the element itself", as opposed to one of its simple children.
@@ -214,6 +216,8 @@ pub fn forget() {
 
 struct Reader<'a> {
     prefix: &'a str,
+    /// Set when nobody waits for the reading anymore.
+    flag: &'a AtomicBool,
     elements: usize,
     buttons: Vec<MenuButton>,
     /// Types of what is being read, from the outside in, and the ones of the first menu button.
@@ -228,6 +232,8 @@ impl Reader<'_> {
         }
         let mut nodes = Vec::new();
         for child in children(container) {
+            // Each element is several calls to Zoom, and a slow one does not need the rest.
+            given_up(self.flag)?;
             self.elements += 1;
             if self.elements > MAX_ELEMENTS {
                 return Err(other("El panel de participantes de Zoom tiene demasiados elementos."));
@@ -270,11 +276,11 @@ impl Reader<'_> {
     }
 }
 
-fn read(panel: u64, prefix: &str) -> Result<(Node, Vec<MenuButton>, String)> {
+fn read(panel: u64, prefix: &str, flag: &AtomicBool) -> Result<(Node, Vec<MenuButton>, String)> {
     let root = root(panel).ok_or_else(|| {
         other("El panel de participantes de Zoom no se deja leer (MSAA). Prueba la otra forma de leerlo, en Configuración.")
     })?;
-    let mut reader = Reader { prefix: prefix.trim(), elements: 0, buttons: vec![], inside: vec![], path: vec![] };
+    let mut reader = Reader { prefix: prefix.trim(), flag, elements: 0, buttons: vec![], inside: vec![], path: vec![] };
     let children = reader.read(&root, 0, false)?;
     let path = reader.path.iter().map(u32::to_string).collect::<Vec<_>>().join(">");
     Ok((Node { kind: Kind::Other, name: String::new(), enabled: true, children }, reader.buttons, path))
@@ -286,9 +292,9 @@ fn list_at(buttons: &[MenuButton]) -> Option<(i32, i32)> {
     Some((first.x - 100, (first.y + last.y + last.height) / 2))
 }
 
-pub fn read_panel(panel: u64, prefix: &str) -> Result<PanelReading> {
+pub fn read_panel(panel: u64, prefix: &str, flag: &AtomicBool) -> Result<PanelReading> {
     forget();
-    let (tree, buttons, path) = read(panel, prefix)?;
+    let (tree, buttons, path) = read(panel, prefix, flag)?;
     let list_at = list_at(&buttons);
     BUTTONS.with_borrow_mut(|kept| *kept = Some((panel, buttons)));
     Ok(PanelReading { tree, list_at, path })
@@ -306,12 +312,12 @@ fn only_one(buttons: Vec<MenuButton>, prefix: &str, name: &str) -> std::result::
 }
 
 /// Opens the menu of `name` with the default action of its button in the panel.
-pub fn press_menu_button(panel: u64, prefix: &str, name: &str) -> Result<()> {
+pub fn press_menu_button(panel: u64, prefix: &str, name: &str, flag: &AtomicBool) -> Result<()> {
     let prefix = prefix.trim();
     let kept = BUTTONS.with_borrow_mut(Option::take).filter(|(window, _)| *window == panel);
     let button = match kept.and_then(|(_, buttons)| only_one(buttons, prefix, name).ok()) {
         Some(button) => button,
-        None => only_one(read(panel, prefix)?.1, prefix, name).map_err(|count| {
+        None => only_one(read(panel, prefix, flag)?.1, prefix, name).map_err(|count| {
             other(format!(
                 "Se encontraron {count} botones «{prefix} {name}» en el panel de participantes de Zoom, y debe haber uno."
             ))
@@ -320,6 +326,7 @@ pub fn press_menu_button(panel: u64, prefix: &str, name: &str) -> Result<()> {
     if !button.enabled() {
         return Err(other(format!("El botón «{prefix} {name}» de Zoom está deshabilitado.")));
     }
+    given_up(flag)?;
     button.do_default_action().map_err(|error| {
         other(format!(
             "Zoom no dejó presionar «{prefix} {name}» (MSAA): {error}. Prueba la otra forma de abrir el menú, en Configuración."
@@ -329,7 +336,7 @@ pub fn press_menu_button(panel: u64, prefix: &str, name: &str) -> Result<()> {
 
 /// Chooses option `index` of the menu window `menu`, whose options UI Automation read as `read`.
 /// `index` was picked from `read` with `zoom_menu::pick`.
-pub fn choose(menu: u64, read: &[(&str, bool)], index: usize) -> Result<()> {
+pub fn choose(menu: u64, read: &[(&str, bool)], index: usize, flag: &AtomicBool) -> Result<()> {
     let found = items(menu)?;
     let seen: Vec<(&str, bool)> = found.iter().map(|item| (item.name.as_str(), item.enabled)).collect();
     zoom_menu::same_options(read, &seen)?;
@@ -337,6 +344,7 @@ pub fn choose(menu: u64, read: &[(&str, bool)], index: usize) -> Result<()> {
         return Err(other("La app no encontró la opción que había elegido en el menú de Zoom. No se eligió nada."));
     };
     let text = item.name.trim();
+    given_up(flag)?;
     // SAFETY: a plain COM call on a live object, with a VT_I4 child id.
     unsafe { item.owner.accDoDefaultAction(&number(item.child)) }
         .map_err(|error| other(format!("Zoom no dejó elegir «{text}» en su menú (MSAA): {error}")))
@@ -392,20 +400,22 @@ mod tests {
                 )
                 .unwrap();
                 let id = parent.0 as usize as u64;
+                let waited = AtomicBool::new(false);
                 assert!(items(id).unwrap().is_empty(), "a button is not a menu item");
-                let error = choose(id, &[("Destacar para todos", true)], 0).unwrap_err().to_string();
+                let error = choose(id, &[("Destacar para todos", true)], 0, &waited).unwrap_err().to_string();
                 assert!(error.contains("no eligió nada"), "{error}");
-                let error = choose(id, &[], 0).unwrap_err().to_string();
+                let error = choose(id, &[], 0, &waited).unwrap_err().to_string();
                 assert!(error.contains("No se eligió nada"), "{error}");
 
                 // The same window read as if it were the panel, with a button that would be the menu
                 // of a person called "todos". It is not in a row, so it is nobody's. Wine gives no
                 // name for the button, so what it is taken for is not checked here.
-                let reading = read_panel(id, "Destacar para").unwrap();
+                let reading = read_panel(id, "Destacar para", &waited).unwrap();
                 assert!(!reading.tree.children.is_empty());
                 assert_eq!(reading.list_at, None);
-                let error = press_menu_button(id, "Destacar para", "todos").unwrap_err().to_string();
+                let error = press_menu_button(id, "Destacar para", "todos", &waited).unwrap_err().to_string();
                 assert!(error.contains("0 botones"), "{error}");
+                assert!(read_panel(id, "Destacar para", &AtomicBool::new(true)).is_err(), "nobody waits for it");
                 forget();
                 let _ = DestroyWindow(parent);
                 CoUninitialize();

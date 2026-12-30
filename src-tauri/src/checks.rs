@@ -517,9 +517,10 @@ pub async fn check_system(platform: &Platform, config: &Config, progress: &mut P
     if let Some(zoom) = &platform.zoom {
         let reading = platform.zoom_reading();
         // Our own row may be out of sight in the panel.
-        let search = LIMIT + config.timing.search();
+        let look = config.timing.one_look();
+        let search = look + config.timing.search();
         progress.look("Reunión de Zoom", reading, LIMIT, check_meeting(zoom.as_ref(), config)).await;
-        progress.look("Panel de participantes", reading, LIMIT, check_panel(platform, config)).await;
+        progress.look("Panel de participantes", reading, look, check_panel(platform, config)).await;
         progress.look("Nuestra cámara en Zoom", reading, search, check_camera(platform, config)).await;
         // Only where the app spotlights: it is the only check that opens something in Zoom.
         if platform.zoom_use() == ZoomUse::Controls {

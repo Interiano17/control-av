@@ -551,7 +551,7 @@ const config: Config = {
     panelReading: "msaa",
   },
   shortcuts: { showImage: "", hideImage: "", startAssignment: "", endAssignment: "" },
-  timing: { stepSeconds: 10, verifySeconds: 3, menuPauseMs: 500, spotlightPauseMs: 1000, listPauseMs: 400, searchSeconds: 30 },
+  timing: { stepSeconds: 10, verifySeconds: 3, menuPauseMs: 500, spotlightPauseMs: 1000, listPauseMs: 400, searchSeconds: 30, zoomReadSeconds: 10, menuWaitSeconds: 6 },
 };
 
 const screens: Display[] = [

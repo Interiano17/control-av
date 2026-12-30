@@ -3265,7 +3265,7 @@ async fn each_result_is_reported_as_soon_as_it_is_there() {
 #[tokio::test(start_paused = true)]
 async fn an_action_stops_the_system_check_and_waits_for_zoom() {
     // Closing the menu may never end, and the action cannot wait forever.
-    for (closing, waited) in [(1, 1), (60, 4)] {
+    for (closing, waited) in [(1, 1), (60, 12)] {
         let (lab, calls) = checking_lab(Duration::from_secs(closing));
         let (check, reports) = half_checked(&lab).await;
         let found = reports.lock().unwrap().last().unwrap().items.clone();

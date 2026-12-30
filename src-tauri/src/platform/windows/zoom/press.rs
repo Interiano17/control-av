@@ -2,6 +2,8 @@
 //! Which option is decided in `platform::zoom_menu`; here it is found again with the same rules,
 //! right before choosing it with MSAA.
 
+use std::sync::atomic::AtomicBool;
+
 use uiautomation::core::UIElement;
 use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern};
 use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
@@ -11,6 +13,7 @@ use uiautomation::UIAutomation;
 use super::msaa;
 use crate::platform::zoom_menu;
 use crate::platform::zoom_panel::menu_owner;
+use crate::platform::zoom_thread::given_up;
 use crate::platform::{PlatformError, Result};
 
 fn failed(error: uiautomation::Error) -> PlatformError {
@@ -43,11 +46,19 @@ pub enum ButtonPress {
 }
 
 /// The menu button of `name` in the panel: the only one whose text is exactly the prefix and the name.
-pub fn press_button(automation: &UIAutomation, panel: u64, prefix: &str, name: &str, press: ButtonPress) -> Result<()> {
+pub fn press_button(
+    automation: &UIAutomation,
+    panel: u64,
+    prefix: &str,
+    name: &str,
+    press: ButtonPress,
+    flag: &AtomicBool,
+) -> Result<()> {
     let root = window(automation, panel, "panel de participantes")?;
     let prefix = prefix.trim();
     let mut found = Vec::new();
     for button in all_of(automation, &root, ControlType::SplitButton)? {
+        given_up(flag)?;
         if menu_owner(&button.get_name().map_err(failed)?, prefix) == Some(name) {
             found.push(button);
         }
@@ -61,6 +72,7 @@ pub fn press_button(automation: &UIAutomation, panel: u64, prefix: &str, name: &
     if !button.is_enabled().map_err(failed)? {
         return Err(other(format!("El botón «{prefix} {name}» de Zoom está deshabilitado.")));
     }
+    given_up(flag)?;
     match press {
         ButtonPress::Invoke => {
             let pattern = button.get_pattern::<UIInvokePattern>().map_err(|_| {
@@ -81,7 +93,7 @@ pub fn press_button(automation: &UIAutomation, panel: u64, prefix: &str, name: &
 
 /// The option with exactly this text in the menu window, checked again with `zoom_menu::pick`, and
 /// chosen with MSAA: Zoom refuses Invoke on its options (see `msaa`).
-pub fn press_option(automation: &UIAutomation, menu: u64, text: &str) -> Result<()> {
+pub fn press_option(automation: &UIAutomation, menu: u64, text: &str, flag: &AtomicBool) -> Result<()> {
     let root = window(automation, menu, "menú de Zoom")?;
     let mut read = Vec::new();
     for item in all_of(automation, &root, ControlType::MenuItem)? {
@@ -89,5 +101,5 @@ pub fn press_option(automation: &UIAutomation, menu: u64, text: &str) -> Result<
     }
     let options: Vec<(&str, bool)> = read.iter().map(|(name, enabled)| (name.as_str(), *enabled)).collect();
     let index = zoom_menu::pick(&options, text)?;
-    msaa::choose(menu, &options, index)
+    msaa::choose(menu, &options, index, flag)
 }

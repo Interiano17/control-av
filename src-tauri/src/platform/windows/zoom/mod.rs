@@ -10,8 +10,7 @@
 //! Zoom refuses Invoke there) or it is closed the way the settings say. Each step checks the one before.
 //!
 //! Both need COM, and a call can block while Zoom does not answer. So it runs on a thread
-//! of its own that keeps COM ready, and each reading has a time limit. A thread that did not answer
-//! in time is left behind: it ends by itself when it is free, and the next reading starts another one.
+//! of its own that keeps COM ready, and each reading has a time limit (`zoom_thread`).
 //!
 //! An action on a menu goes on by itself when nobody waits for it anymore, for example when the time
 //! of its step is up, but only to close the menu: it never chooses an option after that.
@@ -20,13 +19,11 @@ mod msaa;
 mod press;
 mod tree;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::sync::oneshot;
-use tokio::time::timeout;
 use uiautomation::UIAutomation;
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -38,26 +35,32 @@ use crate::platform::timer_guard::TimerGuard;
 use crate::platform::zoom_menu::{self, MenuAction};
 use crate::platform::zoom_panel::{self, Node};
 use crate::platform::zoom_search::{self, Memory, Panel, Wanted};
+use crate::platform::zoom_thread::{given_up, GiveUp, Job, ZoomThread};
 use crate::platform::{
     Displays, Participant, ParticipantList, PlatformError, Result, WindowManager, WindowRef, ZoomController,
 };
 use press::ButtonPress;
 
-/// Less than the limit of the reads that wait for it, so this one gives the reason.
-const READ_LIMIT: Duration = Duration::from_secs(4);
-/// How long a menu may take to open or to close.
-const MENU_WAIT: Duration = Duration::from_secs(2);
+/// How long to look for a menu after a press that Zoom refused. It may still have opened it.
+const REFUSED_WAIT: Duration = Duration::from_secs(2);
 const MENU_LOOK: Duration = Duration::from_millis(100);
+/// How long after a press a menu that did not open in time is still taken for the one of that press.
+const LATE_MENU: Duration = Duration::from_secs(60);
 /// Between two notches of the wheel, as when somebody turns it.
 const NOTCH_PAUSE: Duration = Duration::from_millis(10);
 
 type Automation = std::result::Result<UIAutomation, String>;
-type Job = Box<dyn FnOnce(&Automation) + Send>;
 
-struct Worker {
-    jobs: mpsc::Sender<Job>,
-    /// Tells this thread apart from the ones that come after it.
-    number: u64,
+/// Everything asked to Zoom, one thing after the other.
+fn serve(jobs: mpsc::Receiver<Job<Automation>>) {
+    // Where the list is must be in the same pixels as the windows.
+    let _pixels = RealPixels::new();
+    // It also starts COM on this thread.
+    let automation = UIAutomation::new().map_err(|error| error.to_string());
+    for job in jobs {
+        job(&automation);
+    }
+    msaa::forget();
 }
 
 pub struct UiaZoom(Arc<Zoom>);
@@ -65,11 +68,16 @@ pub struct UiaZoom(Arc<Zoom>);
 struct Zoom {
     windows: Arc<dyn WindowManager>,
     displays: Arc<dyn Displays>,
-    worker: Mutex<Option<Worker>>,
-    /// Threads started so far.
-    started: AtomicU64,
+    thread: ZoomThread<Automation>,
     /// Held while the list moves and from opening a menu until it is closed, so two never overlap.
     turn: tokio::sync::Mutex<Memory>,
+    /// The last press whose menu was not seen in time. It may open later, when nobody expects it.
+    late: Mutex<Option<LatePress>>,
+}
+
+struct LatePress {
+    person: Participant,
+    at: Instant,
 }
 
 /// A panel, and a point over its list if it is known.
@@ -160,52 +168,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Until it is answered, dropping it leaves the thread behind.
-struct Waiting<'a> {
-    zoom: &'a Zoom,
-    number: u64,
-    abandoned: Arc<AtomicBool>,
-    answered: bool,
-}
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        if self.answered {
-            return;
-        }
-        // If it had not started, it never will.
-        self.abandoned.store(true, Ordering::SeqCst);
-        let mut worker = lock(&self.zoom.worker);
-        if worker.as_ref().is_some_and(|worker| worker.number == self.number) {
-            *worker = None;
-        }
-    }
-}
-
-/// Set when nobody waits for the action anymore.
-struct GiveUp(Arc<AtomicBool>);
-
-impl Drop for GiveUp {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
-fn given_up(flag: &AtomicBool) -> Result<()> {
-    if flag.load(Ordering::SeqCst) {
-        return Err(other("La acción ya se había dado por fallida."));
-    }
-    Ok(())
-}
-
 impl UiaZoom {
     pub fn new(windows: Arc<dyn WindowManager>, displays: Arc<dyn Displays>) -> Self {
         Self(Arc::new(Zoom {
             windows,
             displays,
-            worker: Mutex::default(),
-            started: AtomicU64::new(0),
+            thread: ZoomThread::new(serve),
             turn: tokio::sync::Mutex::default(),
+            late: Mutex::default(),
         }))
     }
 
@@ -237,64 +207,16 @@ impl UiaZoom {
 }
 
 impl Zoom {
-    /// Gives the job to the thread, starting one if there is none.
-    fn send(&self, job: Job) -> Result<u64> {
-        let mut worker = lock(&self.worker);
-        if worker.is_none() {
-            let (jobs, waiting) = mpsc::channel::<Job>();
-            std::thread::Builder::new()
-                .name("zoom-ui-automation".into())
-                .spawn(move || {
-                    // Where the list is must be in the same pixels as the windows.
-                    let _pixels = RealPixels::new();
-                    // It also starts COM on this thread.
-                    let automation = UIAutomation::new().map_err(|error| error.to_string());
-                    for job in waiting {
-                        job(&automation);
-                    }
-                    msaa::forget();
-                })
-                .map_err(|error| other(format!("No se pudo preparar la lectura de Zoom: {error}")))?;
-            let number = self.started.fetch_add(1, Ordering::SeqCst) + 1;
-            *worker = Some(Worker { jobs, number });
-        }
-        let current = worker.as_ref().expect("there is one");
-        let number = current.number;
-        if current.jobs.send(job).is_err() {
-            *worker = None;
-            return Err(other("La lectura de Zoom se detuvo. Inténtalo otra vez."));
-        }
-        Ok(number)
-    }
-
     async fn on_zoom<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&UIAutomation) -> Result<T> + Send + 'static,
+        config: &Config,
+        work: impl FnOnce(&UIAutomation, &AtomicBool) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (answer, answered) = oneshot::channel();
-        let abandoned = Arc::new(AtomicBool::new(false));
-        let skip = abandoned.clone();
-        let job: Job = Box::new(move |automation| {
-            if skip.load(Ordering::SeqCst) {
-                return;
-            }
-            let result = match automation {
-                Ok(automation) => work(automation),
-                Err(error) => Err(other(format!("Windows no dejó usar UI Automation: {error}"))),
-            };
-            let _ = answer.send(result);
-        });
-        let number = self.send(job)?;
-        let mut waiting = Waiting { zoom: self, number, abandoned, answered: false };
-        let result = match timeout(READ_LIMIT, answered).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(other("La lectura de Zoom se detuvo. Inténtalo otra vez.")),
-            Err(_) => {
-                return Err(PlatformError::NoAnswer("Zoom no respondió a tiempo. Revisa que no esté congelado.".into()))
-            }
+        let work = |automation: &Automation, flag: &AtomicBool| match automation {
+            Ok(automation) => work(automation, flag),
+            Err(error) => Err(other(format!("Windows no dejó usar UI Automation: {error}"))),
         };
-        waiting.answered = true;
-        result
+        self.thread.ask(config.timing.zoom_read(), work).await
     }
 
     /// The panel, only where the app may use it.
@@ -309,11 +231,11 @@ impl Zoom {
         let (tree, list_at, path) = match config.zoom.panel_reading {
             ZoomAccess::Msaa => {
                 let prefix = config.zoom.more_options.clone();
-                let reading = self.on_zoom(move |_| msaa::read_panel(window, &prefix)).await?;
+                let reading = self.on_zoom(config, move |_, flag| msaa::read_panel(window, &prefix, flag)).await?;
                 (reading.tree, reading.list_at, reading.path)
             }
             ZoomAccess::UiAutomation => {
-                let tree = self.on_zoom(move |automation| tree::read(automation, window)).await?;
+                let tree = self.on_zoom(config, move |automation, _| tree::read(automation, window)).await?;
                 (tree, None, String::new())
             }
         };
@@ -347,8 +269,14 @@ impl Zoom {
 
     /// The menus of the panel once some are `open`, or once there are none; or what there is when
     /// the time is up.
-    async fn wait_for_menus(&self, panel: &WindowRef, config: &Config, open: bool) -> Result<Vec<WindowRef>> {
-        let deadline = tokio::time::Instant::now() + MENU_WAIT;
+    async fn wait_for_menus(
+        &self,
+        panel: &WindowRef,
+        config: &Config,
+        open: bool,
+        wait: Duration,
+    ) -> Result<Vec<WindowRef>> {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             let menus = self.menus(panel, config).await?;
             if menus.is_empty() != open || tokio::time::Instant::now() >= deadline {
@@ -360,7 +288,10 @@ impl Zoom {
 
     async fn press_button(&self, config: &Config, panel: &WindowRef, name: &str, press: ButtonPress) -> Result<()> {
         let (window, prefix, name) = (panel.id, config.zoom.more_options.clone(), name.to_string());
-        self.on_zoom(move |automation| press::press_button(automation, window, &prefix, &name, press)).await
+        self.on_zoom(config, move |automation, flag| {
+            press::press_button(automation, window, &prefix, &name, press, flag)
+        })
+        .await
     }
 
     async fn press_to_open(&self, config: &Config, panel: &WindowRef, name: &str) -> Result<()> {
@@ -368,8 +299,19 @@ impl Zoom {
             ZoomAccess::UiAutomation => self.press_button(config, panel, name, ButtonPress::Invoke).await,
             ZoomAccess::Msaa => {
                 let (window, prefix, name) = (panel.id, config.zoom.more_options.clone(), name.to_string());
-                self.on_zoom(move |_| msaa::press_menu_button(window, &prefix, &name)).await
+                self.on_zoom(config, move |_, flag| msaa::press_menu_button(window, &prefix, &name, flag)).await
             }
+        }
+    }
+
+    /// Closes the menu of a press that Zoom answered too late, so that it is not in the way.
+    async fn close_late_menu(&self, config: &Config) -> Result<()> {
+        let late = lock(&self.late).take().filter(|late| late.at.elapsed() < LATE_MENU);
+        let Some(LatePress { person, .. }) = late else { return Ok(()) };
+        let panel = self.locate(config).await?;
+        match self.menus(&panel, config).await?.as_slice() {
+            [menu] => self.close_menu(config, &OpenMenu { panel, person, menu: menu.clone() }).await,
+            _ => Ok(()),
         }
     }
 
@@ -378,6 +320,7 @@ impl Zoom {
         if config.zoom.menu_class.trim().is_empty() {
             return Err(other("Falta indicar en Configuración: clase de la ventana del menú de Zoom."));
         }
+        self.close_late_menu(config).await?;
         let (panel, person) = self.person(config, id, memory, flag).await?;
         if !self.menus(&panel, config).await?.is_empty() {
             return Err(other(
@@ -386,7 +329,11 @@ impl Zoom {
         }
         given_up(flag)?;
         let pressed = self.press_to_open(config, &panel, &person.name).await;
-        let menus = self.wait_for_menus(&panel, config, true).await?;
+        let wait = match &pressed {
+            Ok(()) | Err(PlatformError::NoAnswer(_)) => config.timing.menu_wait(),
+            Err(_) => REFUSED_WAIT.min(config.timing.menu_wait()),
+        };
+        let menus = self.wait_for_menus(&panel, config, true, wait).await?;
         let menu = match (pressed, menus.as_slice()) {
             (Ok(()), [menu]) => menu.clone(),
             (pressed, menus) => {
@@ -397,11 +344,15 @@ impl Zoom {
                     let error = pressed.err().unwrap_or_else(|| other("Zoom abrió el menú con un error."));
                     return both(Err(error), closed);
                 }
+                let name = person.name.clone();
+                if menus.is_empty() {
+                    *lock(&self.late) = Some(LatePress { person, at: Instant::now() });
+                }
                 pressed?;
                 return Err(other(match menus.len() {
                     0 => format!(
-                        "Zoom no abrió el menú de {}. Si pasa siempre, prueba la otra forma de abrirlo, en Configuración.",
-                        person.name
+                        "Zoom no abrió el menú de {name} en {} segundos. Puede que Zoom o la computadora vayan muy lentos. Si pasa siempre, prueba la otra forma de abrirlo, en Configuración.",
+                        wait.as_secs()
                     ),
                     count => format!("Zoom abrió {count} menús en el panel de participantes. Ciérralos con Esc."),
                 }));
@@ -427,14 +378,14 @@ impl Zoom {
         }
     }
 
-    async fn read_menu(&self, menu: &WindowRef) -> Result<Node> {
+    async fn read_menu(&self, config: &Config, menu: &WindowRef) -> Result<Node> {
         let window = menu.id;
-        self.on_zoom(move |automation| tree::read(automation, window)).await
+        self.on_zoom(config, move |automation, _| tree::read(automation, window)).await
     }
 
     /// Whether the menu went away by itself, as after choosing an option.
     async fn menu_gone(&self, config: &Config, open: &OpenMenu) -> Result<()> {
-        if self.wait_for_menus(&open.panel, config, false).await?.is_empty() {
+        if self.wait_for_menus(&open.panel, config, false, config.timing.menu_wait()).await?.is_empty() {
             return Ok(());
         }
         Err(other(format!("El menú de Zoom de {} sigue abierto. Ciérralo con Esc.", open.person.name)))
@@ -464,7 +415,7 @@ impl Zoom {
         let mut memory = self.turn.lock().await;
         given_up(flag)?;
         let open = self.open_menu(config, id, &mut memory, flag).await?;
-        let chosen = match self.read_menu(&open.menu).await {
+        let chosen = match self.read_menu(config, &open.menu).await {
             Ok(menu) => zoom_menu::choose(&menu, action, &config.zoom, &open.person),
             Err(error) => Err(error),
         };
@@ -479,7 +430,8 @@ impl Zoom {
             return both(Err(error), self.close_menu(config, &open).await);
         }
         let window = open.menu.id;
-        let pressed = self.on_zoom(move |automation| press::press_option(automation, window, &text)).await;
+        let pressed =
+            self.on_zoom(config, move |automation, flag| press::press_option(automation, window, &text, flag)).await;
         // Choosing closes the menu. If it is still there, it is closed like when nothing is chosen.
         let closed = match self.menu_gone(config, &open).await {
             Ok(()) => Ok(()),
@@ -493,7 +445,7 @@ impl Zoom {
         let mut memory = self.turn.lock().await;
         given_up(flag)?;
         let open = self.open_menu(config, id, &mut memory, flag).await?;
-        let read = match self.read_menu(&open.menu).await {
+        let read = match self.read_menu(config, &open.menu).await {
             Ok(menu) => zoom_menu::spotlighted(&menu, &config.zoom, &open.person),
             Err(error) => Err(error),
         };
@@ -514,6 +466,7 @@ impl ZoomController for UiaZoom {
 
     async fn search(&self, config: &Config, wanted: &Wanted) -> Result<ParticipantList> {
         let mut memory = self.0.turn.lock().await;
+        self.0.close_late_menu(config).await?;
         let panel = RealPanel { zoom: &self.0, config, given_up: None, last: Mutex::default() };
         zoom_search::search(&panel, &mut memory, wanted).await
     }
@@ -537,5 +490,43 @@ impl ZoomController for UiaZoom {
 
     async fn settle(&self) {
         drop(self.0.turn.lock().await);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::desk::{Area, OpenWindow};
+    use crate::platform::mock::{floating, MockSystem};
+
+    /// Only the windows are simulated: closing a menu this way does not ask Zoom anything.
+    #[tokio::test]
+    async fn only_the_menu_of_a_late_press_is_closed() {
+        let config = Config::simulated();
+        let system = MockSystem::new(Duration::ZERO);
+        let zoom = UiaZoom::new(system.clone(), system.clone()).0;
+        let panel = zoom.locate(&config).await.unwrap();
+        let area = system.placement(&panel).await.unwrap().area;
+        system.open_window(OpenWindow {
+            owner: panel.id,
+            class_name: config.zoom.menu_class.clone(),
+            ..floating(90, "", "Zoom", Area { width: 200, height: 300, ..area })
+        });
+        let open = async || zoom.menus(&panel, &config).await.unwrap().len();
+        let press = |ago: Duration| {
+            let person = Participant { id: "ana".into(), name: "Ana".into(), me: false, video_on: true, doubt: None };
+            *lock(&zoom.late) = Some(LatePress { person, at: Instant::now().checked_sub(ago).unwrap() });
+        };
+
+        zoom.close_late_menu(&config).await.unwrap();
+        assert_eq!(open().await, 1, "somebody opened it by hand");
+        press(LATE_MENU);
+        zoom.close_late_menu(&config).await.unwrap();
+        assert_eq!(open().await, 1, "too long ago to be the one of that press");
+
+        press(Duration::from_secs(5));
+        zoom.close_late_menu(&config).await.unwrap();
+        assert_eq!(open().await, 0);
+        assert!(lock(&zoom.late).is_none(), "only once");
     }
 }

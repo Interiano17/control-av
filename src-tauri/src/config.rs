@@ -438,6 +438,10 @@ pub struct TimingConfig {
     pub list_pause_ms: u32,
     /// Extra time for a step that may have to look for somebody in the whole list of Zoom.
     pub search_seconds: u32,
+    /// How long Zoom may take to answer each time it is read or used.
+    pub zoom_read_seconds: u32,
+    /// How long a Zoom menu may take to open or to close.
+    pub menu_wait_seconds: u32,
 }
 
 impl TimingConfig {
@@ -447,6 +451,19 @@ impl TimingConfig {
 
     pub fn search(&self) -> Duration {
         Duration::from_secs(self.search_seconds.into())
+    }
+
+    pub fn zoom_read(&self) -> Duration {
+        Duration::from_secs(self.zoom_read_seconds.into())
+    }
+
+    pub fn menu_wait(&self) -> Duration {
+        Duration::from_secs(self.menu_wait_seconds.into())
+    }
+
+    /// For whoever waits for one reading of Zoom: a bit more, so the reading gives the reason.
+    pub fn one_look(&self) -> Duration {
+        self.zoom_read() + Duration::from_secs(1)
     }
 }
 
@@ -459,6 +476,8 @@ impl Default for TimingConfig {
             spotlight_pause_ms: 1000,
             list_pause_ms: 400,
             search_seconds: 30,
+            zoom_read_seconds: 10,
+            menu_wait_seconds: 6,
         }
     }
 }
@@ -575,6 +594,12 @@ impl Config {
         }
         if !(1..=120).contains(&self.timing.search_seconds) {
             return Err("El tiempo para buscar en la lista de Zoom debe estar entre 1 y 120 segundos.".into());
+        }
+        if !(2..=30).contains(&self.timing.zoom_read_seconds) {
+            return Err("El tiempo para que Zoom responda debe estar entre 2 y 30 segundos.".into());
+        }
+        if !(1..=15).contains(&self.timing.menu_wait_seconds) {
+            return Err("El tiempo para que Zoom abra un menú debe estar entre 1 y 15 segundos.".into());
         }
         Ok(())
     }
@@ -740,6 +765,10 @@ mod tests {
         assert!(config.check_valid().unwrap_err().contains("menú"));
         config.timing = TimingConfig { spotlight_pause_ms: 5001, ..Default::default() };
         assert!(config.check_valid().unwrap_err().contains("segunda persona"));
+        config.timing = TimingConfig { zoom_read_seconds: 1, ..Default::default() };
+        assert!(config.check_valid().unwrap_err().contains("responda"));
+        config.timing = TimingConfig { menu_wait_seconds: 16, ..Default::default() };
+        assert!(config.check_valid().unwrap_err().contains("abra un menú"));
     }
 
     #[test]
@@ -906,7 +935,7 @@ mod tests {
             zoom.remove(key);
         }
         let timing = saved["timing"].as_object_mut().unwrap();
-        for key in ["listPauseMs", "searchSeconds"] {
+        for key in ["listPauseMs", "searchSeconds", "zoomReadSeconds", "menuWaitSeconds"] {
             timing.remove(key);
         }
         saved["windows"].as_object_mut().unwrap().remove("jwMediaTitle");
@@ -920,6 +949,7 @@ mod tests {
         );
         assert_eq!((config.zoom.menu_open, config.zoom.panel_reading), (ZoomAccess::Msaa, ZoomAccess::Msaa));
         assert_eq!((config.timing.list_pause_ms, config.timing.search_seconds), (400, 30));
+        assert_eq!((config.timing.zoom_read_seconds, config.timing.menu_wait_seconds), (10, 6));
         assert_eq!(config.windows.jw_media_title, "JW Library - Teles");
     }
 

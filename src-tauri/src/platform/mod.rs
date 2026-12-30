@@ -28,6 +28,9 @@ mod windows;
 pub mod zoom_menu;
 pub mod zoom_panel;
 pub mod zoom_search;
+// Only the real Zoom needs it. Elsewhere it is still built, to be tested.
+#[cfg(any(test, all(windows, feature = "real-equipment")))]
+mod zoom_thread;
 
 /// Where the answers of each part come from, so the interface never passes one off as another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

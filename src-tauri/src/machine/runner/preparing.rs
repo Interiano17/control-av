@@ -133,7 +133,7 @@ pub async fn read_people(
     known: &mut Option<Roster>,
 ) -> Reading {
     let start = Instant::now();
-    let view = within(READ_LIMIT, zoom.participants(config)).await;
+    let view = within(config.timing.one_look(), zoom.participants(config)).await;
     let took = start.elapsed();
     let people = match view {
         Ok(view) => complete(zoom, config, preparation, view, who, known).await,
@@ -151,7 +151,7 @@ async fn complete(
     who: &(dyn Fn(&[Participant]) -> Vec<Slot> + Sync),
     known: &mut Option<Roster>,
 ) -> Result<(ParticipantList, Option<PlatformError>), PlatformError> {
-    let limit = READ_LIMIT + config.timing.search();
+    let limit = config.timing.one_look() + config.timing.search();
     if view.complete() {
         *known = None;
         return Ok((view, None));

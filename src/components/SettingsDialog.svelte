@@ -342,6 +342,14 @@
             Extra para buscar a alguien en la lista de Zoom
             <input type="number" min="1" max="120" required bind:value={config.timing.searchSeconds} />
           </label>
+          <label>
+            Para que Zoom responda cada vez que se lee
+            <input type="number" min="2" max="30" required bind:value={config.timing.zoomReadSeconds} />
+          </label>
+          <label>
+            Para que Zoom abra o cierre un menú
+            <input type="number" min="1" max="15" required bind:value={config.timing.menuWaitSeconds} />
+          </label>
         </div>
       </fieldset>
 

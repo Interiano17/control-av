@@ -4,9 +4,6 @@ use tokio::sync::MutexGuard as Turn;
 
 use super::*;
 
-/// What an action waits, at most, for a menu of Zoom to close. Opening one and closing it takes up to 2 s each.
-const SETTLE_LIMIT: Duration = Duration::from_secs(4);
-
 impl Engine {
     /// Only one looks at a time, and never during an action. Ask for `interrupt` before this, so that an
     /// action that starts right after is noticed.
@@ -26,13 +23,15 @@ impl Engine {
             return;
         }
         self.emit();
+        // Until a menu of Zoom closes: it may have been about to open.
+        let limit = self.config().timing.menu_wait() * 2;
         let stopped = async {
             let _turn = self.checking.lock().await;
             if let Some(zoom) = &self.platform.zoom {
                 zoom.settle().await;
             }
         };
-        if tokio::time::timeout(SETTLE_LIMIT, stopped).await.is_err() {
+        if tokio::time::timeout(limit, stopped).await.is_err() {
             self.log_file.detail("checking: the check did not stop in time, and the action started anyway");
         }
     }

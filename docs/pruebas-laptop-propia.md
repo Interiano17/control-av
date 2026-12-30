@@ -150,6 +150,10 @@ En "Persona que se prueba", elige el **teléfono**:
 - [ ] Con el teléfono destacado a mano en Zoom, elige a la laptop y pulsa **Destacar**: la laptop **reemplaza** al teléfono ("Reemplazar destacado").
 - [ ] En ninguna acción se movió el ratón, se tocó otra opción del menú ni se sacó a nadie de la reunión.
 - [ ] Si una acción dice que **no se comprobó a tiempo** aunque Zoom sí hizo el cambio, anótalo. Se arregla subiendo el "tiempo de comprobación" en **Configuración → Tiempos, en segundos** (hoy es 3).
+- [ ] **Tiempos para una laptop lenta:** en **Configuración → Tiempos, en segundos** están "Para que Zoom responda cada vez que se lee" (10) y "Para que Zoom abra o cierre un menú" (6).
+- [ ] **Con la laptop cargada** *(pendiente)*: abre varios programas pesados a la vez y repite **Destacar** y **Quitar destacado**. Anota si funciona, y el texto exacto si falla: debe decir cuántos segundos esperó y que Zoom o la computadora van lentos.
+  - Después de un fallo así, espera un momento y repite la acción. Debe funcionar sin cerrar la app.
+  - Si el menú de Zoom se abre después del mensaje, déjalo abierto y repite la acción: la app lo cierra antes de abrir otro.
 
 ### 5.3 Casos raros
 - [ ] **Cámara apagada estando destacado** *(pendiente)*: destaca al teléfono, apaga su cámara y pulsa **¿Está destacado?**. Anota lo que dice la app y si Zoom lo sigue mostrando destacado.

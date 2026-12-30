@@ -237,6 +237,7 @@ pub struct Limits {
     look: Duration,
     /// Until when it looks again if the effect is not seen.
     verify: Duration,
+    in_zoom: bool,
 }
 
 impl Limits {
@@ -245,9 +246,9 @@ impl Limits {
         let verify = Duration::from_secs(timing.verify_seconds.into());
         if in_zoom {
             let act = timing.step() + timing.search();
-            Self { act, look: act, verify }
+            Self { act, look: act, verify, in_zoom }
         } else {
-            Self { act: timing.step(), look: verify, verify }
+            Self { act: timing.step(), look: verify, verify, in_zoom }
         }
     }
 }
@@ -260,7 +261,10 @@ pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
     verify: impl Fn() -> V,
 ) -> std::result::Result<(), String> {
     match timeout(limits.act, act).await {
-        Err(_) => return Err(format!("No hubo respuesta después de {} segundos.", limits.act.as_secs())),
+        Err(_) => {
+            let slow = if limits.in_zoom { " Zoom o la computadora van muy lentos." } else { "" };
+            return Err(format!("No hubo respuesta después de {} segundos.{slow}", limits.act.as_secs()));
+        }
         Ok(Err(error)) => return Err(error.to_string()),
         Ok(Ok(())) => {}
     }
@@ -565,5 +569,6 @@ pub async fn own_participant(platform: &Platform, config: &Config) -> Result<Par
 
 /// Reads must not hang the app either.
 pub async fn within<T>(limit: Duration, read: impl Future<Output = Result<T>>) -> Result<T> {
-    timeout(limit, read).await.unwrap_or_else(|_| Err(PlatformError::NoAnswer("No hubo respuesta.".into())))
+    let late = |_| Err(PlatformError::NoAnswer(format!("No hubo respuesta en {} segundos.", limit.as_secs())));
+    timeout(limit, read).await.unwrap_or_else(late)
 }

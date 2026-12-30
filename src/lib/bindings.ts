@@ -429,6 +429,10 @@ export type TimingConfig = {
 	listPauseMs: number,
 	/**  Extra time for a step that may have to look for somebody in the whole list of Zoom. */
 	searchSeconds: number,
+	/**  How long Zoom may take to answer each time it is read or used. */
+	zoomReadSeconds: number,
+	/**  How long a Zoom menu may take to open or to close. */
+	menuWaitSeconds: number,
 };
 
 /**  Why the TVs, or the image for Zoom, may not be as they should. */

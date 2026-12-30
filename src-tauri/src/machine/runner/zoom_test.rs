@@ -86,7 +86,7 @@ impl Engine {
             return Ok(ZoomReading { in_meeting, participants: vec![], total: None, complete: false, milliseconds: 0 });
         }
         let start = Instant::now();
-        let limit = READ_LIMIT + config.timing.search();
+        let limit = config.timing.one_look() + config.timing.search();
         let search = zoom.search(&config, &Wanted::Everybody);
         let list = within(limit, search).await.map_err(|error| error.to_string())?;
         let milliseconds = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
