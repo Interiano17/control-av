@@ -116,8 +116,27 @@ pub struct Snapshot {
     pub trial: bool,
 }
 
+/// What a button still has to do.
+#[derive(Clone)]
+struct Plan {
+    /// The button, also when it is tried again.
+    action: Action,
+    steps: Vec<Step>,
+    /// What the volunteer does in Zoom. It goes last, once the TVs and OBS are in place.
+    by_hand: Vec<Step>,
+}
+
+impl Plan {
+    /// The window that it cannot do without, if it is still going to show it.
+    fn needs(&self) -> Option<TvSource> {
+        needed_on_tv(self.action).filter(|source| self.steps.contains(&Step::ShowOnTv(*source)))
+    }
+}
+
 struct Inner {
     state: AppState,
+    /// From the step that failed on, to try it again. Only with `AppState::Error`.
+    unfinished: Option<Plan>,
     running: Option<RunningStep>,
     names: Vec<String>,
     chosen: Vec<Option<Candidate>>,
@@ -262,6 +281,7 @@ impl Inner {
             && (action != Action::StartAssignment || (self.assignees().is_some() && self.people_failures < BLIND))
             // An assignment depends on reading the cameras, so it cannot be done halfway.
             && (action != Action::PrepareAssignment || !self.zoom_by_hand)
+            && (action != Action::Retry || self.unfinished.is_some())
     }
 
     /// Everybody in the assignment, only when all the cameras are on.
@@ -369,6 +389,7 @@ impl Engine {
             inner: Mutex::new(Inner {
                 names_lost: state == AppState::Interrupted { session: None },
                 state,
+                unfinished: None,
                 running: None,
                 names: vec![],
                 chosen: vec![],
@@ -484,9 +505,8 @@ impl Engine {
     }
 
     async fn run_with(&self, action: Action, start: impl FnOnce(&mut Inner)) -> Result<(), String> {
-        let needed = needed_on_tv(action);
         // Checking and reserving happen under the same lock, so a double click runs only once.
-        let (target, context, plan, labels, by_hand) = {
+        let (target, context, plan, labels) = {
             let mut inner = self.inner();
             let target = match inner.state.next(action) {
                 Some(target) if inner.can(action) => target,
@@ -497,22 +517,27 @@ impl Engine {
                 _ => inner.live.clone(),
             };
             let context = Context::new(self.platform.clone(), inner.config.clone(), assignees);
-            // What the volunteer does in Zoom goes last, once the TVs and OBS are in place.
-            let (by_hand, plan): (Vec<Step>, Vec<Step>) = steps(action, context.assignees.len())
-                .into_iter()
-                .partition(|step| inner.zoom_by_hand && step.zoom_task().is_some());
-            let labels: Vec<String> = plan.iter().map(|step| step.label(&context)).collect();
+            let plan = match &inner.unfinished {
+                Some(unfinished) if action == Action::Retry => unfinished.clone(),
+                _ => {
+                    let (by_hand, steps) = steps(action, context.assignees.len())
+                        .into_iter()
+                        .partition(|step| inner.zoom_by_hand && step.zoom_task().is_some());
+                    Plan { action, steps, by_hand }
+                }
+            };
+            let labels: Vec<String> = plan.steps.iter().map(|step| step.label(&context)).collect();
             let first = labels.first().cloned().unwrap_or_default();
-            inner.running = Some(RunningStep { label: first, number: 1, total: plan.len() as u32 });
+            inner.running = Some(RunningStep { label: first, number: 1, total: labels.len() as u32 });
             inner.presses += 1;
-            (target, context, plan, labels, by_hand)
+            (target, context, plan, labels)
         };
         let start_time = Instant::now();
         let what = format!("Acción «{}»", action.label());
         self.stop_looking().await;
 
         // Before anything changes, so the volunteer opens the window and presses again.
-        if let Some(source) = needed {
+        if let Some(source) = plan.needs() {
             if let Err(problem) = self.ready_window(&context, source).await {
                 self.note_time(&what, start_time, false);
                 return Err(self.reject(action, &problem));
@@ -522,11 +547,12 @@ impl Engine {
         {
             let mut inner = self.inner();
             start(&mut inner);
+            inner.unfinished = None;
             inner.live = context.assignees.clone();
             if !target.is_normal() {
                 inner.during = target;
             }
-            if !by_hand.is_empty() {
+            if !plan.by_hand.is_empty() {
                 inner.zoom_task = None;
             }
             inner.tv_problem = None;
@@ -537,13 +563,13 @@ impl Engine {
             inner.add_log(LogLevel::Info, action.label());
             // Before the first step, so it is known even if the app closes halfway. A file that could not
             // be read stays: a new one would say that nobody was spotlighted.
-            if !plan.is_empty() && !inner.names_lost {
+            if !plan.steps.is_empty() && !inner.names_lost {
                 let session = Session::now(inner.during, inner.live.clone());
                 inner.note_session(self.session_file.save(&session));
             }
         }
 
-        for (index, step) in plan.into_iter().enumerate() {
+        for (index, step) in plan.steps.iter().copied().enumerate() {
             self.inner().running = Some(RunningStep {
                 label: labels[index].clone(),
                 number: index as u32 + 1,
@@ -554,19 +580,20 @@ impl Engine {
             let window = match step {
                 // It may have closed since the button was pressed. The last step of "Terminar con Zoom"
                 // already needs the one of JW Library.
-                Step::ShowOnTv(source) if action != Action::EndZoom => self.ready_window(&context, source).await,
+                Step::ShowOnTv(source) if plan.action != Action::EndZoom => self.ready_window(&context, source).await,
                 _ => Ok(()),
             };
             let result = match &window {
-                Err(problem) if needed.is_some() => Err(problem.clone()),
+                Err(problem) if needed_on_tv(plan.action).is_some() => Err(problem.clone()),
                 _ => run_guarded(step, &context).await,
             };
             self.note_time(&format!("Paso «{}»", labels[index]), step_time, result.is_ok());
             if let Err(message) = result {
                 self.note_time(&what, start_time, false);
                 let mut remaining = labels[index..].to_vec();
-                remaining.extend(by_hand.iter().map(|step| step.label(&context)));
-                self.fail(target, remaining, message);
+                remaining.extend(plan.by_hand.iter().map(|step| step.label(&context)));
+                let unfinished = Plan { steps: plan.steps[index..].to_vec(), ..plan };
+                self.fail(target, remaining, unfinished, message);
                 return Ok(());
             }
             let mut inner = self.inner();
@@ -587,7 +614,7 @@ impl Engine {
             let mut inner = self.inner();
             inner.end_running(true);
             inner.state = target.into();
-            if let Some(task) = by_hand.iter().find_map(|step| step.zoom_task()) {
+            if let Some(task) = plan.by_hand.iter().find_map(|step| step.zoom_task()) {
                 inner.zoom_task = Some(task.into());
             }
             if target.is_normal() {
@@ -620,11 +647,12 @@ impl Engine {
         format!("No se cambió nada. {problem} Después, vuelve a pulsar «{label}».")
     }
 
-    fn fail(&self, target: Mode, remaining: Vec<String>, message: String) {
+    fn fail(&self, target: Mode, remaining: Vec<String>, unfinished: Plan, message: String) {
         let mut inner = self.inner();
         let step = remaining.first().cloned().unwrap_or_default();
         inner.end_running(false);
         inner.add_log(LogLevel::Error, format!("Falló: {step}. {message}"));
+        inner.unfinished = Some(unfinished);
         inner.state = AppState::Error { step, message, remaining, target };
         drop(inner);
         self.emit();

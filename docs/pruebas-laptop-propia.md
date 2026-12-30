@@ -255,10 +255,14 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 
 ---
 
-## 9. Errores, Restaurar y "Ya lo terminé a mano"
+## 9. Errores, "Intentar este paso otra vez", Restaurar y "Ya lo terminé a mano"
 
 - [ ] **OBS cerrado a media sesión:** cierra OBS y pulsa **Poner discursante en las teles**. La app se detiene, dice qué paso falló y muestra lo que falta. El indicador de OBS sale en rojo. Vuelve a abrir OBS: se reconecta solo.
 - [ ] **Por qué está en rojo un indicador:** con OBS cerrado, pulsa el indicador de OBS. La razón sale debajo. Prueba también con el teclado (Tab y la barra espaciadora). Haz lo mismo con Zoom cerrado, y con la ventana multimedia de JW Library cerrada. Los indicadores en verde no se pueden pulsar.
+- [ ] **Intentar otra vez:** en ese mismo fallo, con OBS abierto otra vez y su indicador en verde, pulsa **Intentar este paso otra vez**. La app repite el paso, sigue con los que faltan y termina en "Mostrando discursante".
+  - Púlsalo también **antes** de abrir OBS: vuelve a fallar en el mismo paso y el botón sigue ahí.
+  - Con una asignación de dos: si falla al destacar a la segunda persona *(pendiente)*, pulsa el botón. La primera sigue destacada, se añade la segunda y las teles cambian. Anota si a la segunda vez funciona.
+  - Haz a mano el paso que falló y pulsa el botón: no cambia nada en ese paso y sigue con los demás.
 - [ ] **Terminar a mano:** provoca un fallo, haz a mano lo que la app dice que falta y pulsa **Ya lo terminé a mano**. La app sigue en el estado al que iba.
 - [ ] **Restaurar:** desde un fallo, o en medio de un caso, deja JW Library en las teles, quita los destacados y pone OBS en la escena de la cámara.
 - [ ] **Falta la ventana que se va a mostrar:** la app no cambia nada en las teles, en OBS ni en Zoom, y dice en rojo qué hacer. Al abrir la ventana, espera unos segundos y pulsa otra vez: funciona.

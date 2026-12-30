@@ -103,14 +103,18 @@ test("an error says what failed and what is left to do by hand", async () => {
       remaining: ["Cambiar OBS a la escena de las teles", "Destacar nuestra cámara en Zoom"],
       target: "imageShown",
     },
-    allowed: ["restore", "confirmManual"],
+    allowed: ["restore", "retry", "confirmManual"],
   });
   const alert = screen.getByRole("alert");
   expect(alert).toHaveTextContent("No hay conexión con OBS.");
   expect(within(alert).getAllByRole("listitem")).toHaveLength(2);
   expect(alert).toHaveTextContent("Mostrando imagen");
   await fireEvent.click(button("Ya lo terminé a mano"));
-  expect(calls.calls[0]).toEqual({ command: "runAction", args: { action: "confirmManual" } });
+  await fireEvent.click(button("Intentar este paso otra vez"));
+  expect(calls.calls).toEqual([
+    { command: "runAction", args: { action: "confirmManual" } },
+    { command: "runAction", args: { action: "retry" } },
+  ]);
 });
 
 test("after closing halfway it says with whom and does not claim that all is normal", async () => {

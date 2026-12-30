@@ -14,8 +14,14 @@
     <h2>No se pudo: {error.step}</h2>
     <p>{error.message}</p>
   </div>
+  <div class="actions">
+    <button class="primary" disabled={!app.can("retry")} onclick={() => app.run("retry")}>
+      Intentar este paso otra vez
+    </button>
+    <p class="muted">Repite solo ese paso y sigue con los que faltan.</p>
+  </div>
   <div>
-    <h3>Para terminar a mano, haz esto:</h3>
+    <h3>O termina a mano, haciendo esto:</h3>
     <ol>
       {#each error.remaining as step, index (index)}
         <li>{step}</li>
@@ -23,7 +29,7 @@
     </ol>
   </div>
   <div class="actions">
-    <button class="primary" disabled={!app.can("confirmManual")} onclick={() => app.run("confirmManual")}>
+    <button disabled={!app.can("confirmManual")} onclick={() => app.run("confirmManual")}>
       Ya lo terminé a mano
     </button>
     <p class="muted">La app seguirá en «{modeTexts[error.target].title}». Si prefieres empezar de nuevo, usa Restaurar.</p>

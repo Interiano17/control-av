@@ -89,6 +89,8 @@ export const tauriEvents = {
 export type Action = "putSpeaker" | "endSpeech" | "showImage" | "hideImage" | "prepareAssignment" | "cancelAssignment" | "startAssignment" | "endAssignment" | "restore" | 
 /**  "Terminar con Zoom". */
 "endZoom" | 
+/**  "Intentar este paso otra vez": the step that failed and the ones after it. */
+"retry" | 
 /**  "Ya lo terminé a mano". */
 "confirmManual" | 
 /**  "Ya está todo normal", after the app was closed with something going on. */
@@ -97,7 +99,7 @@ export type Action = "putSpeaker" | "endSpeech" | "showImage" | "hideImage" | "p
 export type AppState = { kind: "idle" } | { kind: "speakerOnTv" } | { kind: "imageShown" } | { kind: "assignmentPreparing" } | { kind: "assignmentLive" } | { kind: "zoomEnded" } | { kind: "error"; step: string; message: string; 
 /**  The failed step and the ones after it, to finish by hand. */
 remaining: string[]; 
-/**  Where "Ya lo terminé a mano" leads. */
+/**  Where "Intentar este paso otra vez" and "Ya lo terminé a mano" lead. */
 target: Mode } | 
 /**  The app was closed with something going on. It touches nothing until a button is pressed. */
 { kind: "interrupted"; 

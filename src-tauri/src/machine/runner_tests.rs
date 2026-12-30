@@ -375,7 +375,11 @@ async fn every_failure_stops_the_sequence_and_explains_it() {
                 }
                 let snapshot = lab.engine.snapshot();
                 assert_eq!(snapshot.running, None, "{case}");
-                assert_eq!(snapshot.allowed, [Action::Restore, Action::EndZoom, Action::ConfirmManual], "{case}");
+                assert_eq!(
+                    snapshot.allowed,
+                    [Action::Restore, Action::EndZoom, Action::Retry, Action::ConfirmManual],
+                    "{case}"
+                );
                 assert_eq!(snapshot.log[0].level, LogLevel::Error, "{case}");
 
                 // Either way out must work.
@@ -384,6 +388,97 @@ async fn every_failure_stops_the_sequence_and_explains_it() {
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_step_can_be_tried_again_and_the_rest_follows() {
+    for (mode, action) in SEQUENCES {
+        let whole = Lab::new();
+        whole.go_to(mode).await;
+        whole.run(action).await;
+        let total = whole.system.take_changes().len() as u32;
+
+        for after in 0..total {
+            for kind in [FaultKind::Error, FaultKind::NoEffect, FaultKind::Hang] {
+                let case = format!("{mode:?} {action:?} change {after} {kind:?}");
+                let lab = Lab::new();
+                lab.go_to(mode).await;
+                lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind, after }) });
+                lab.run(action).await;
+                let AppState::Error { step, remaining, .. } = lab.state() else { continue };
+
+                // Still broken: it stops at the same step, and nothing is lost.
+                lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+                lab.run(Action::Retry).await;
+                let AppState::Error { step: again, remaining: left, .. } = lab.state() else { panic!("{case}") };
+                assert_eq!((again, left), (step, remaining), "{case}");
+
+                lab.system.simulate(SimulatorChange::Fault { fault: None });
+                lab.run(Action::Retry).await;
+                assert_eq!(lab.state(), whole.state(), "{case}");
+                assert_eq!((lab.on_tv(), lab.scene()), (whole.on_tv(), whole.scene()), "{case}");
+                assert_eq!(lab.system.spotlighted(), whole.system.spotlighted(), "{case}");
+                assert!(!lab.engine.snapshot().allowed.contains(&Action::Retry), "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn trying_again_does_not_repeat_what_was_done() {
+    let lab = Lab::new();
+    lab.go_to(Mode::AssignmentPreparing).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 1 }) });
+    lab.run(Action::StartAssignment).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: None });
+    lab.system.take_changes();
+
+    lab.run(Action::Retry).await;
+    assert_eq!(lab.state(), AppState::AssignmentLive);
+    assert_eq!(lab.system.spotlighted(), ["jose", "maria"]);
+    let changes = lab.system.take_changes();
+    assert_eq!(changes.iter().filter(|change| change.what == "add_spotlight").count(), 1);
+    assert!(changes.iter().all(|change| change.what != "spotlight"), "the first one stays as it was");
+
+    // It still knows who takes part.
+    lab.run(Action::EndAssignment).await;
+    lab.assert_normal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn trying_again_what_was_done_by_hand_changes_nothing() {
+    let lab = Lab::new();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::NoEffect, after: 3 }) });
+    lab.run(Action::ShowImage).await;
+    let AppState::Error { step, .. } = lab.state() else { panic!("it should stop") };
+    assert_eq!(step, "Destacar nuestra cámara en Zoom");
+    lab.system.simulate(SimulatorChange::Fault { fault: None });
+    let (platform, config) = (lab.system.platform(), lab.engine.config());
+    let own = crate::machine::sequences::own_participant(&platform, &config).await.unwrap();
+    platform.zoom.unwrap().spotlight(&config, &own.id).await.unwrap();
+
+    lab.run(Action::Retry).await;
+    assert_eq!((lab.state(), lab.system.spotlighted()), (AppState::ImageShown, vec![own.id]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn trying_again_also_waits_for_the_window_of_the_tvs() {
+    let lab = Lab::new();
+    lab.system.simulate(SimulatorChange::Fault { fault: Some(Fault { kind: FaultKind::Error, after: 0 }) });
+    lab.run(Action::PutSpeaker).await;
+    lab.system.simulate(SimulatorChange::Fault { fault: None });
+    let failed = lab.state();
+    lab.system.take_changes();
+
+    lab.system.minimize(SPEAKER_RENAMED, true);
+    let told = lab.engine.run(Action::Retry).await.unwrap_err();
+    assert!(told.contains("vuelve a pulsar «Intentar este paso otra vez»"), "{told}");
+    assert_eq!((lab.state(), lab.system.take_changes()), (failed, vec![]), "it can still be tried");
+
+    lab.system.minimize(SPEAKER_RENAMED, false);
+    lab.run(Action::Retry).await;
+    assert_eq!((lab.state(), lab.on_tv().as_str()), (AppState::SpeakerOnTv, SHOWS_SPEAKER));
 }
 
 #[tokio::test(start_paused = true)]
@@ -754,6 +849,18 @@ async fn a_failure_also_lists_what_is_done_by_hand_in_zoom() {
     assert_eq!(lab.engine.snapshot().zoom_task, None);
     lab.run(Action::ConfirmManual).await;
     assert_eq!((lab.state(), lab.engine.snapshot().zoom_task), (AppState::ImageShown, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn trying_again_reminds_about_what_is_done_by_hand_in_zoom() {
+    let lab = Lab::with_zoom_by_hand();
+    lab.go_to(Mode::SpeakerOnTv).await;
+    lab.system.simulate(SimulatorChange::ObsConnected { on: false });
+    lab.run(Action::ShowImage).await;
+    lab.system.simulate(SimulatorChange::ObsConnected { on: true });
+    lab.run(Action::Retry).await;
+    assert_eq!(lab.state(), AppState::ImageShown);
+    assert_eq!(lab.engine.snapshot().zoom_task.as_deref(), Step::SpotlightOwn.zoom_task());
 }
 
 #[tokio::test(start_paused = true)]

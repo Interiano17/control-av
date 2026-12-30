@@ -39,7 +39,7 @@ pub enum AppState {
         message: String,
         /// The failed step and the ones after it, to finish by hand.
         remaining: Vec<String>,
-        /// Where "Ya lo terminé a mano" leads.
+        /// Where "Intentar este paso otra vez" and "Ya lo terminé a mano" lead.
         target: Mode,
     },
     /// The app was closed with something going on. It touches nothing until a button is pressed.
@@ -76,6 +76,8 @@ pub enum Action {
     Restore,
     /// "Terminar con Zoom".
     EndZoom,
+    /// "Intentar este paso otra vez": the step that failed and the ones after it.
+    Retry,
     /// "Ya lo terminé a mano".
     ConfirmManual,
     /// "Ya está todo normal", after the app was closed with something going on.
@@ -83,7 +85,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 13] = [
         Action::PutSpeaker,
         Action::EndSpeech,
         Action::ShowImage,
@@ -94,6 +96,7 @@ impl Action {
         Action::EndAssignment,
         Action::Restore,
         Action::EndZoom,
+        Action::Retry,
         Action::ConfirmManual,
         Action::ConfirmNormal,
     ];
@@ -111,6 +114,7 @@ impl Action {
             Action::EndAssignment => "Terminar asignación",
             Action::Restore => "Restaurar",
             Action::EndZoom => "Terminar con Zoom",
+            Action::Retry => "Intentar este paso otra vez",
             Action::ConfirmManual => "Ya lo terminé a mano",
             Action::ConfirmNormal => "Ya está todo normal",
         }
@@ -128,7 +132,7 @@ impl AppState {
             // Zoom may be needed again. The first step opens the projector.
             (Self::ZoomEnded, Action::PutSpeaker) => Some(Mode::SpeakerOnTv),
             (Self::ZoomEnded, Action::PrepareAssignment) => Some(Mode::AssignmentPreparing),
-            (Self::Error { target, .. }, Action::ConfirmManual) => Some(*target),
+            (Self::Error { target, .. }, Action::Retry | Action::ConfirmManual) => Some(*target),
             (Self::Interrupted { .. }, Action::ConfirmNormal) => Some(Mode::Idle),
             (Self::Idle, Action::PutSpeaker) => Some(Mode::SpeakerOnTv),
             (Self::SpeakerOnTv, Action::ShowImage) => Some(Mode::ImageShown),
@@ -163,7 +167,7 @@ mod tests {
             (AppState::AssignmentPreparing, vec![CancelAssignment, StartAssignment, Restore, EndZoom]),
             (AppState::AssignmentLive, vec![EndAssignment, Restore, EndZoom]),
             (AppState::ZoomEnded, vec![PutSpeaker, PrepareAssignment, EndZoom]),
-            (error, vec![Restore, EndZoom, ConfirmManual]),
+            (error, vec![Restore, EndZoom, Retry, ConfirmManual]),
             (AppState::Interrupted { session: None }, vec![Restore, EndZoom, ConfirmNormal]),
         ];
         for (state, actions) in expected {

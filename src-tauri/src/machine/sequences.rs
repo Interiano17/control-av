@@ -35,7 +35,8 @@ pub enum Step {
     RaiseJwMedia,
 }
 
-/// Steps of a button, in order. `people` is how many take part in the assignment.
+/// Steps of a button, in order. `people` is how many take part in the assignment. The ones of `Retry` are
+/// what was left of the button that failed.
 pub fn steps(action: Action, people: usize) -> Vec<Step> {
     use Step::{OpenProjector, ShowOnTv};
     use TvSource::{Assignment, JwLibrary, Speaker};
@@ -56,7 +57,11 @@ pub fn steps(action: Action, people: usize) -> Vec<Step> {
         Action::EndZoom => {
             vec![ShowOnTv(JwLibrary), Step::UnspotlightAll, Step::WebcamScene, Step::CloseProjector, Step::RaiseJwMedia]
         }
-        Action::PrepareAssignment | Action::CancelAssignment | Action::ConfirmManual | Action::ConfirmNormal => vec![],
+        Action::PrepareAssignment
+        | Action::CancelAssignment
+        | Action::Retry
+        | Action::ConfirmManual
+        | Action::ConfirmNormal => vec![],
     }
 }
 
@@ -73,6 +78,7 @@ pub fn needed_on_tv(action: Action) -> Option<TvSource> {
         | Action::EndZoom
         | Action::PrepareAssignment
         | Action::CancelAssignment
+        | Action::Retry
         | Action::ConfirmManual
         | Action::ConfirmNormal => None,
     }
