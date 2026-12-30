@@ -2843,6 +2843,24 @@ struct SlowZoom {
     calls: Arc<Mutex<Vec<String>>>,
     /// What takes to close the menu that was open.
     closing: Duration,
+    /// What takes to say whether somebody is spotlighted.
+    answer: Duration,
+    /// How many times it says that Maria is not spotlighted yet.
+    late: Mutex<u32>,
+}
+
+impl SlowZoom {
+    fn new(platform: &Platform) -> Self {
+        Self {
+            zoom: platform.zoom.clone().unwrap(),
+            took: Duration::ZERO,
+            reads: Arc::default(),
+            calls: Arc::default(),
+            closing: Duration::ZERO,
+            answer: Duration::ZERO,
+            late: Default::default(),
+        }
+    }
 }
 
 type Answer<T> = Result<T, crate::platform::PlatformError>;
@@ -2862,6 +2880,14 @@ impl crate::platform::ZoomController for SlowZoom {
     }
     async fn spotlighted(&self, config: &Config, id: &str) -> Answer<bool> {
         self.calls.lock().unwrap().push(format!("ask {id}"));
+        tokio::time::sleep(self.answer).await;
+        if id == "maria" {
+            let mut late = self.late.lock().unwrap();
+            if *late > 0 {
+                *late -= 1;
+                return Ok(false);
+            }
+        }
         self.zoom.spotlighted(config, id).await
     }
     async fn spotlight(&self, config: &Config, id: &str) -> Answer<()> {
@@ -2885,8 +2911,7 @@ fn slow_lab(took: Duration) -> (Lab, impl Fn() -> usize) {
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = reads.clone();
     let lab = Lab::with_platform(Config::simulated(), |platform| {
-        let zoom = platform.zoom.clone().unwrap();
-        let slow = SlowZoom { zoom, took, reads: counter, calls: Arc::default(), closing: Duration::ZERO };
+        let slow = SlowZoom { took, reads: counter, ..SlowZoom::new(&platform) };
         Platform { zoom: Some(Arc::new(slow)), ..platform }
     });
     (lab, move || reads.load(std::sync::atomic::Ordering::Relaxed))
@@ -2897,12 +2922,58 @@ fn watched_lab() -> (Lab, Arc<Mutex<Vec<String>>>) {
     let calls = Arc::<Mutex<Vec<String>>>::default();
     let kept = calls.clone();
     let lab = Lab::with_platform(Config::simulated(), |platform| {
-        let zoom = platform.zoom.clone().unwrap();
-        let (took, closing) = (Duration::ZERO, Duration::ZERO);
-        let watched = SlowZoom { zoom, took, reads: Arc::default(), calls: kept, closing };
+        let watched = SlowZoom { calls: kept, ..SlowZoom::new(&platform) };
         Platform { zoom: Some(Arc::new(watched)), ..platform }
     });
     (lab, calls)
+}
+
+/// Starts an assignment of two with a Zoom that takes `answer` seconds to say who is spotlighted. Who it
+/// was asked about.
+async fn start_with_slow_zoom(answer: u64, late: u32) -> (Lab, Vec<String>) {
+    let calls = Arc::<Mutex<Vec<String>>>::default();
+    let kept = calls.clone();
+    let lab = Lab::with_platform(Config::simulated(), |platform| {
+        let answer = Duration::from_secs(answer);
+        let slow = SlowZoom { calls: kept, answer, late: late.into(), ..SlowZoom::new(&platform) };
+        Platform { zoom: Some(Arc::new(slow)), ..platform }
+    });
+    lab.go_to(Mode::AssignmentPreparing).await;
+    calls.lock().unwrap().clear();
+    lab.system.take_changes();
+    lab.run(Action::StartAssignment).await;
+    let asked = calls.lock().unwrap().iter().filter(|call| call.starts_with("ask")).cloned().collect();
+    (lab, asked)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_zoom_is_looked_at_more_than_once_for_the_second_person() {
+    // Each answer takes longer than the time to verify (3 s).
+    let (lab, asked) = start_with_slow_zoom(4, 2).await;
+    assert_eq!(lab.state(), AppState::AssignmentLive);
+    assert_eq!(
+        asked,
+        ["ask jose", "ask maria", "ask maria", "ask maria", "ask jose"],
+        "the first one is only asked again at the end"
+    );
+    let added = lab.system.take_changes().iter().filter(|change| change.what == "add_spotlight").count();
+    assert_eq!(added, 1, "looking again is not trying again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_spotlight_that_never_shows_stops_after_three_looks() {
+    let (lab, asked) = start_with_slow_zoom(4, u32::MAX).await;
+    let AppState::Error { step, .. } = lab.state() else { panic!("it should stop") };
+    assert_eq!(step, "Destacar en Zoom a Hna. María Torres");
+    assert_eq!(asked, ["ask jose", "ask maria", "ask maria", "ask maria"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_looks_that_are_missing_do_not_wait_forever() {
+    // One answer spends almost all the time of a look (40 s).
+    let (lab, asked) = start_with_slow_zoom(39, u32::MAX).await;
+    assert!(matches!(lab.state(), AppState::Error { .. }));
+    assert_eq!(asked, ["ask jose", "ask maria", "ask maria"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -3203,8 +3274,7 @@ fn checking_lab(closing: Duration) -> (Lab, Arc<Mutex<Vec<String>>>) {
     let calls = Arc::<Mutex<Vec<String>>>::default();
     let kept = calls.clone();
     let lab = Lab::with_platform(Config::simulated(), |platform| {
-        let zoom = platform.zoom.clone().unwrap();
-        let slow = SlowZoom { zoom, took: Duration::from_secs(1), reads: Arc::default(), calls: kept, closing };
+        let slow = SlowZoom { took: Duration::from_secs(1), calls: kept, closing, ..SlowZoom::new(&platform) };
         Platform { zoom: Some(Arc::new(slow)), trial: true, ..platform }
     });
     (lab, calls)

@@ -365,7 +365,7 @@
           </label>
           <label>
             Antes de añadir a la segunda persona
-            <input type="number" min="0" max="5000" required bind:value={config.timing.spotlightPauseMs} />
+            <input type="number" min="0" max="15000" required bind:value={config.timing.spotlightPauseMs} />
           </label>
           <label>
             Después de mover la lista de participantes

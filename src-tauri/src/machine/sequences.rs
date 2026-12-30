@@ -16,6 +16,8 @@ use crate::platform::zoom_search::Wanted;
 use crate::platform::{Display, Participant, Platform, PlatformError, Result, WindowRef, ZoomController};
 
 const VERIFY_INTERVAL: Duration = Duration::from_millis(150);
+/// Looks at Zoom before saying that a change is not there. A slow one spends the whole time in the first.
+const ZOOM_LOOKS: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
@@ -208,8 +210,9 @@ impl Step {
             }
             Step::UnspotlightOwn => context.none_spotlighted(Whose::Own).await,
             Step::SpotlightAssignee(index) => {
-                // With two people, the first one must still be there after adding the second.
-                for wanted in &context.assignees[..=index] {
+                // The first one must still be there after adding the second, but the second is the one that
+                // may take long to be seen. Each question opens a menu, so the first waits for its turn.
+                for wanted in context.assignees[..=index].iter().rev() {
                     if !context.zoom()?.spotlighted(&context.config, &wanted.id).await? {
                         return Ok(false);
                     }
@@ -237,6 +240,8 @@ pub struct Limits {
     look: Duration,
     /// Until when it looks again if the effect is not seen.
     verify: Duration,
+    /// How many times it looks at least, even if that time is up.
+    looks: u32,
     in_zoom: bool,
 }
 
@@ -246,9 +251,9 @@ impl Limits {
         let verify = Duration::from_secs(timing.verify_seconds.into());
         if in_zoom {
             let act = timing.step() + timing.search();
-            Self { act, look: act, verify, in_zoom }
+            Self { act, look: act, verify, looks: ZOOM_LOOKS, in_zoom }
         } else {
-            Self { act: timing.step(), look: verify, verify, in_zoom }
+            Self { act: timing.step(), look: verify, verify, looks: 1, in_zoom }
         }
     }
 }
@@ -269,7 +274,8 @@ pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
         Ok(Ok(())) => {}
     }
 
-    let deadline = Instant::now() + limits.verify;
+    let start = Instant::now();
+    let mut looks = 0;
     loop {
         let reason = match timeout(limits.look, verify()).await {
             Ok(Ok(true)) => return Ok(()),
@@ -277,7 +283,10 @@ pub async fn act_and_verify<V: Future<Output = Result<bool>>>(
             Ok(Err(error)) => format!("No se pudo comprobar el resultado. {error}"),
             Err(_) => "No se pudo comprobar el resultado: no hubo respuesta.".to_string(),
         };
-        if Instant::now() >= deadline {
+        looks += 1;
+        // The looks that are missing are not worth more than what a single one may take.
+        let waited = start.elapsed();
+        if waited >= limits.verify && (looks >= limits.looks || waited >= limits.look) {
             return Err(reason);
         }
         sleep(VERIFY_INTERVAL).await;

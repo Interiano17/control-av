@@ -473,7 +473,7 @@ impl Default for TimingConfig {
             step_seconds: 10,
             verify_seconds: 3,
             menu_pause_ms: 500,
-            spotlight_pause_ms: 1000,
+            spotlight_pause_ms: 4000,
             list_pause_ms: 400,
             search_seconds: 30,
             zoom_read_seconds: 10,
@@ -586,8 +586,8 @@ impl Config {
         if self.timing.menu_pause_ms > 2000 {
             return Err("La pausa antes de elegir en el menú de Zoom no puede pasar de 2000 milisegundos.".into());
         }
-        if self.timing.spotlight_pause_ms > 5000 {
-            return Err("La pausa antes de añadir a la segunda persona no puede pasar de 5000 milisegundos.".into());
+        if self.timing.spotlight_pause_ms > 15_000 {
+            return Err("La pausa antes de añadir a la segunda persona no puede pasar de 15000 milisegundos.".into());
         }
         if self.timing.list_pause_ms > 2000 {
             return Err("La pausa al mover la lista de Zoom no puede pasar de 2000 milisegundos.".into());
@@ -759,11 +759,11 @@ mod tests {
         assert_eq!(warning, None);
         let expected = TimingConfig { step_seconds: 20, verify_seconds: 5, ..Default::default() };
         assert_eq!(config.timing, expected);
-        assert_eq!((expected.menu_pause_ms, expected.spotlight_pause_ms), (500, 1000));
+        assert_eq!((expected.menu_pause_ms, expected.spotlight_pause_ms), (500, 4000));
 
         config.timing.menu_pause_ms = 2001;
         assert!(config.check_valid().unwrap_err().contains("menú"));
-        config.timing = TimingConfig { spotlight_pause_ms: 5001, ..Default::default() };
+        config.timing = TimingConfig { spotlight_pause_ms: 15_001, ..Default::default() };
         assert!(config.check_valid().unwrap_err().contains("segunda persona"));
         config.timing = TimingConfig { zoom_read_seconds: 1, ..Default::default() };
         assert!(config.check_valid().unwrap_err().contains("responda"));

@@ -5,6 +5,7 @@
 //! it can (`given_up`), and the next one waits for it instead of asking Zoom at the same time. Only
 //! a thread that stays blocked is left behind. It ends by itself when it is free.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -77,7 +78,9 @@ impl<T: 'static> ZoomThread<T> {
         self.send(limit, move |tools| {
             // If it had not started, it never will.
             if given_up(&flag).is_ok() {
-                let _ = answer.send(work(tools, &flag));
+                // A bug in one job does not take the thread with it, nor the jobs that wait.
+                let done = catch_unwind(AssertUnwindSafe(|| work(tools, &flag)));
+                let _ = answer.send(done.unwrap_or_else(|_| Err(stopped())));
             }
         })?;
         match timeout(limit, answered).await {
@@ -205,8 +208,6 @@ mod tests {
     async fn a_job_that_breaks_does_not_stop_the_ones_after_it() {
         let zoom = thread();
         assert!(zoom.ask::<()>(LIMIT, |_, _| panic!("on purpose")).await.is_err());
-        // The first one after it may find the thread gone.
-        let _ = zoom.ask(LIMIT, |_, _| Ok(())).await;
         zoom.ask(LIMIT, |_, _| Ok(())).await.unwrap();
     }
 }

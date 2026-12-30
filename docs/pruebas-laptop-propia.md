@@ -209,6 +209,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ### 7.2 Dos personas
 - [ ] Escribe los dos nombres y pulsa **Preparar**. Los dos salen en verde.
 - [ ] **Iniciar asignación:** Zoom destaca al primero y **añade** al segundo. Quedan dos destacados.
+- [ ] **La pausa entre las dos personas:** en **Configuración → Pausas en Zoom, en milisegundos**, "Antes de añadir a la segunda persona" debe decir **4000**. Si la app ya tenía su configuración guardada, sigue en 1000: cámbialo a mano y guarda.
 - [ ] **Repítelo unas 10 veces en cada orden** (*pendiente*): primero una persona y luego la otra, y después al revés. Anota cuántas veces falla. Si falla alguna, sube las **Pausas en Zoom** en Configuración y repite. Si nunca falla, puedes bajarlas poco a poco.
 - [ ] **Terminar asignación:** primero cambian las teles y después quita los dos. Anota cuántos segundos tarda.
 - [ ] Escribe los nombres y pulsa **Guardar para esta semana**. Aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
