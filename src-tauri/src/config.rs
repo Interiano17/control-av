@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
+use crate::backup::{self, Backup};
 use crate::platform::mock::{
     simulated_display_id, SIMULATED_ASSIGNMENT_SOURCE, SIMULATED_IMAGE_SCENE, SIMULATED_JW, SIMULATED_JW_CLASS,
     SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_MEETING_CLASS, SIMULATED_OBS, SIMULATED_PROJECTOR_SCENE,
@@ -660,6 +661,14 @@ fn fill_missing(saved: &mut Value, defaults: &Value) {
     }
 }
 
+/// The settings that a file holds, even if it is older than some of them. `None` if they are not settings.
+pub fn complete(mut saved: Value, defaults: &Config) -> Option<Config> {
+    if let Ok(defaults) = serde_json::to_value(defaults) {
+        fill_missing(&mut saved, &defaults);
+    }
+    serde_json::from_value(saved).ok()
+}
+
 /// The end of the warnings about a file that cannot be used.
 const UNTOUCHED: &str = "El archivo no se ha tocado, y al guardar se apartará una copia.";
 
@@ -674,15 +683,16 @@ impl ConfigFile {
     }
 
     fn read(&self) -> Loaded<Config> {
-        let mut value = match storage::load_json::<Value>(&self.path) {
-            Loaded::Ok(value) => value,
-            Loaded::Missing => return Loaded::Missing,
-            Loaded::Damaged => return Loaded::Damaged,
-        };
-        if let Ok(defaults) = serde_json::to_value(&self.defaults) {
-            fill_missing(&mut value, &defaults);
+        match storage::load_json::<Value>(&self.path) {
+            Loaded::Ok(value) => complete(value, &self.defaults).map_or(Loaded::Damaged, Loaded::Ok),
+            Loaded::Missing => Loaded::Missing,
+            Loaded::Damaged => Loaded::Damaged,
         }
-        serde_json::from_value(value).map_or(Loaded::Damaged, Loaded::Ok)
+    }
+
+    /// See `backup::read`.
+    pub fn read_backup(&self, text: &str, current: &Config) -> Result<Backup, String> {
+        backup::read(text, &self.defaults, current)
     }
 
     /// Returns the settings to use and, if the file is unusable, a warning to show.

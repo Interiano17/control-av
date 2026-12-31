@@ -20,6 +20,10 @@ export const commands = {
 	getReport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_report", undefined, options),
 	getConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Config>("get_config", undefined, options),
 	saveConfig: (config: Config, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_config", { config }, options),
+	/** "Exportar" in Settings. Returns the file it wrote, in the downloads folder. */
+	exportConfig: (options?: InvokeOptions) => __TAURI_INVOKE<string>("export_config", undefined, options),
+	/** "Importar" in Settings: the settings of an exported file, to look at them before saving. */
+	readBackup: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<Backup>("read_backup", { text }, options),
 	listScenes: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scenes", undefined, options),
 	listSceneSources: (scene: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_scene_sources", { scene }, options),
 	/** "Abrir proyector" in "Revisar sistema". */
@@ -105,6 +109,13 @@ target: Mode } |
 { kind: "interrupted"; 
 /**  `None` when the file could not be read, so nobody knows who was spotlighted. */
 session?: Session | null };
+
+/**  What an exported file says, to fill the form with. Nothing is saved yet. */
+export type Backup = {
+	config: Config,
+	/**  What was not taken from the file and has to be looked at. */
+	notes: string[],
+};
 
 export type Candidate = {
 	id: string,
@@ -609,6 +620,8 @@ export type MockCommandHandlers = {
     getReport: () => string | Promise<string>,
     getConfig: () => Config | Promise<Config>,
     saveConfig: (args: { config: Config }) => null | Promise<null>,
+    exportConfig: () => string | Promise<string>,
+    readBackup: (args: { text: string }) => Backup | Promise<Backup>,
     listScenes: () => string[] | Promise<string[]>,
     listSceneSources: (args: { scene: string }) => string[] | Promise<string[]>,
     openProjector: () => null | Promise<null>,
@@ -718,6 +731,8 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "get_report": calls.push({ command: "getReport", args }); return mockCommandHandler(mockHandlers.getReport, "get_report", args);
             case "get_config": calls.push({ command: "getConfig", args }); return mockCommandHandler(mockHandlers.getConfig, "get_config", args);
             case "save_config": calls.push({ command: "saveConfig", args }); return mockCommandHandler(mockHandlers.saveConfig, "save_config", args);
+            case "export_config": calls.push({ command: "exportConfig", args }); return mockCommandHandler(mockHandlers.exportConfig, "export_config", args);
+            case "read_backup": calls.push({ command: "readBackup", args }); return mockCommandHandler(mockHandlers.readBackup, "read_backup", args);
             case "list_scenes": calls.push({ command: "listScenes", args }); return mockCommandHandler(mockHandlers.listScenes, "list_scenes", args);
             case "list_scene_sources": calls.push({ command: "listSceneSources", args }); return mockCommandHandler(mockHandlers.listSceneSources, "list_scene_sources", args);
             case "open_projector": calls.push({ command: "openProjector", args }); return mockCommandHandler(mockHandlers.openProjector, "open_projector", args);

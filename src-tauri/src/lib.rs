@@ -1,4 +1,5 @@
 mod assignments;
+mod backup;
 mod checks;
 mod commands;
 mod config;
@@ -40,6 +41,8 @@ fn ipc() -> Builder<tauri::Wry> {
             commands::get_report,
             commands::get_config,
             commands::save_config,
+            commands::export_config,
+            commands::read_backup,
             commands::list_scenes,
             commands::list_scene_sources,
             commands::open_projector,

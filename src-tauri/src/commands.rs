@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
+use crate::backup::Backup;
 use crate::checks::SystemCheck;
 use crate::config::{Config, WindowRole};
 use crate::events::SystemCheckChanged;
@@ -76,6 +77,19 @@ pub fn get_config(engine: EngineState<'_>) -> Config {
 #[tauri::command]
 pub async fn save_config(engine: EngineState<'_>, config: Config) -> Result<(), String> {
     engine.save_config(config).await
+}
+
+/// "Exportar" in Settings. Returns the file it wrote, in the downloads folder.
+#[tauri::command]
+pub fn export_config(app: AppHandle, engine: EngineState<'_>) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|_| "No se encontró la carpeta de descargas.")?;
+    engine.export_config(&dir)
+}
+
+/// "Importar" in Settings: the settings of an exported file, to look at them before saving.
+#[tauri::command]
+pub fn read_backup(engine: EngineState<'_>, text: String) -> Result<Backup, String> {
+    engine.read_backup(&text)
 }
 
 #[tauri::command]

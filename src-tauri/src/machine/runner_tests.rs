@@ -1600,6 +1600,40 @@ async fn shortcuts_change_when_the_settings_are_saved() {
     assert_eq!(told.lock().unwrap().last().unwrap()[1], key(Action::ShowImage, "F10"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_settings_are_exported_and_come_back_without_changing_anything() {
+    let dir = test_dir();
+    let engine = Engine::new(MockSystem::new(Duration::ZERO).platform(), &dir, Config::simulated(), |_| {});
+    let mut config = engine.config();
+    config.timing.step_seconds = 33;
+    config.obs.password = "secreta".into();
+    engine.save_config(config.clone()).await.unwrap();
+
+    let downloads = test_dir();
+    let path = engine.export_config(&downloads).unwrap();
+    assert!(PathBuf::from(&path).starts_with(&downloads));
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("secreta"));
+    // A folder that cannot be used.
+    assert!(engine.export_config(&dir.join("config.json")).unwrap_err().contains("No se pudo guardar"));
+
+    let mut other = config.clone();
+    other.timing.step_seconds = 12;
+    engine.save_config(other.clone()).await.unwrap();
+    assert_eq!(engine.read_backup(&text).unwrap().config, config);
+    assert_eq!(engine.config(), other, "it only fills the form");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_values_are_not_exported_as_if_they_were_the_settings() {
+    let dir = test_dir();
+    std::fs::write(dir.join("config.json"), "{ roto").unwrap();
+    let engine = Engine::new(MockSystem::new(Duration::ZERO).platform(), &dir, Config::simulated(), |_| {});
+    let downloads = test_dir();
+    assert!(engine.export_config(&downloads).unwrap_err().contains("valores iniciales"));
+    assert_eq!(std::fs::read_dir(downloads).unwrap().count(), 0);
+}
+
 /// Another projector of OBS, on a screen or filling it.
 fn projector(id: u64, on: u32) -> crate::platform::desk::OpenWindow {
     let window = floating(id, "Proyector - Fuente: Teles", SIMULATED_OBS, display(on).area());

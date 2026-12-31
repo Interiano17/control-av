@@ -14,6 +14,7 @@ use super::sequences::{needed_on_tv, steps, within, Context, Projectors, Step};
 use super::state::{Action, AppState, Mode};
 use super::{jw_windows, tv_windows, zoom_windows};
 use crate::assignments::{clean_names, this_week, AssignmentsFile, Changed};
+use crate::backup::{self, Backup};
 use crate::checks::{self, CheckStage, Health, Progress, SystemCheck};
 use crate::config::{Config, ConfigFile, TvSource, WindowRole};
 use crate::log_file::{Kind, LogFile};
@@ -1062,6 +1063,28 @@ impl Engine {
         self.emit();
         self.connect().await;
         Ok(())
+    }
+
+    /// Writes the saved settings in a new file of that folder and returns where.
+    pub fn export_config(&self, dir: &Path) -> Result<String, String> {
+        let config = {
+            let inner = self.inner();
+            // It would look like a copy of the real ones.
+            if inner.warnings.settings.is_some() {
+                return Err("No se exportó: la app está usando los valores iniciales, no tu configuración. Guarda primero la configuración.".into());
+            }
+            inner.config.clone()
+        };
+        let path = backup::write(&config, dir)
+            .map_err(|error| format!("No se pudo guardar el archivo en {}: {error}", dir.display()))?;
+        self.inner().add_log(LogLevel::Info, "Configuración exportada");
+        self.emit();
+        Ok(path.display().to_string())
+    }
+
+    /// What an exported file says. The volunteer looks at it and saves it like any other change.
+    pub fn read_backup(&self, text: &str) -> Result<Backup, String> {
+        self.config_file.read_backup(text, &self.config())
     }
 
     pub fn save_assignment(&self, names: &[String]) -> Result<(), String> {

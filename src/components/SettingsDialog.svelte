@@ -5,6 +5,7 @@
   import { windowRoles } from "../lib/texts";
   import DisplayMap from "./DisplayMap.svelte";
   import Modal from "./Modal.svelte";
+  import SettingsBackup from "./SettingsBackup.svelte";
   import WindowPicker from "./WindowPicker.svelte";
 
   let { trial, onclose }: { trial: boolean; onclose: () => void } = $props();
@@ -287,6 +288,13 @@
       </section>
 
       <section hidden={view !== "advanced"} aria-label="Avanzada">
+        <SettingsBackup
+          onimport={(imported) => {
+            config = imported;
+            void readSources();
+          }}
+        />
+
         <p class="muted intro">
           Lo que sigue se elige una vez, al preparar la laptop. Después, cámbialo solo si algo dejó de funcionar, por
           ejemplo al actualizar Zoom, o si te lo pide quien mantiene la app.

@@ -694,6 +694,47 @@ test("settings start with the basic part and show the other one when asked or wh
   expect(calls.calls.map((call) => call.command)).not.toContain("saveConfig");
 });
 
+const choose = (file: File) =>
+  fireEvent.change(screen.getByLabelText("Archivo para importar"), { target: { files: [file] } });
+
+test("the settings are exported and it says where", async () => {
+  await openSettings({}, { exportConfig: () => "C:\\Descargas\\control-av.json" });
+  await fireEvent.click(button("Avanzada"));
+  await fireEvent.click(button("Exportar configuración"));
+  expect(await screen.findByText("Configuración exportada en C:\\Descargas\\control-av.json")).toBeInTheDocument();
+});
+
+test("imported settings only fill the form until they are saved", async () => {
+  const imported = structuredClone(config);
+  imported.obs.host = "otra";
+  imported.obs.projectorScene = "Cámara";
+  const calls = await openSettings({}, { readBackup: () => ({ config: imported, notes: ["Falta la contraseña."] }) });
+  await choose(new File(["{}"], "respaldo.json"));
+  expect(await screen.findByText(/Se cargó respaldo.json. Todavía no se guarda/)).toBeInTheDocument();
+  expect(screen.getByText("Falta la contraseña.")).toBeInTheDocument();
+  expect(calls.calls).toContainEqual({ command: "readBackup", args: { text: "{}" } });
+  expect(screen.getByLabelText("Dirección")).toHaveValue("otra");
+  await waitFor(() => expect(calls.calls).toContainEqual({ command: "listSceneSources", args: { scene: "Cámara" } }));
+  expect(calls.calls.map((call) => call.command)).not.toContain("saveConfig");
+
+  await fireEvent.click(button("Cancelar"));
+  await fireEvent.click(button("Seguir editando"));
+  await fireEvent.click(button("Guardar"));
+  expect(savedConfig(calls)).toEqual(imported);
+});
+
+test("a file that is not a backup changes nothing", async () => {
+  await openSettings({}, { readBackup: () => Promise.reject("Ese archivo no es una configuración.") });
+  await choose(new File(["x"], "foto.json"));
+  expect(await screen.findByText("Ese archivo no es una configuración.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Dirección")).toHaveValue("localhost");
+  // Choosing no file does not close the window.
+  await fireEvent(screen.getByLabelText("Archivo para importar"), new Event("cancel", { bubbles: true }));
+  expect(settings()).toBeInTheDocument();
+  await fireEvent.click(button("Cancelar"));
+  expect(settings()).not.toBeInTheDocument();
+});
+
 test("a screen is chosen by its monitor", async () => {
   const calls = await openSettings();
   const map = within(screen.getByRole("list", { name: "Mapa de pantallas" })).getAllByRole("listitem");

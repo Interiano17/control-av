@@ -66,6 +66,10 @@ Abre **Configuración**. Tiene dos partes, **Básica** y **Avanzada**. Las venta
 - [ ] Guarda, cierra la app y vuelve a abrirla: todo lo que elegiste sigue ahí.
 - [ ] **Cambios sin guardar:** entra en Configuración, cambia la dirección de OBS y pulsa **Esc dos veces seguidas**. La primera vez pregunta si descartas los cambios; la segunda regresa al formulario, con el cambio todavía ahí. Pulsa **Cancelar** y luego **Descartar cambios**: al volver a entrar está lo que habías guardado. Sin cambiar nada, Esc y Cancelar cierran sin preguntar.
 - [ ] **Un error en la parte que no se ve:** en **Avanzada**, borra "Máximo por paso", vuelve a **Básica** y pulsa **Guardar**. La app cambia sola a Avanzada y señala ese campo. Sal sin guardar.
+- [ ] **Respaldo:** en **Avanzada**, pulsa **Exportar configuración**. La app dice dónde quedó el archivo, en la carpeta de descargas. Ábrelo con el Bloc de notas: `"password"` está vacío.
+  - Cambia algo y guarda. Luego pulsa **Importar configuración** y elige ese archivo. El formulario muestra lo de antes, pero nada cambia hasta pulsar **Guardar**. La contraseña de OBS sigue siendo la que ya tenías.
+  - Abre la ventana para elegir el archivo y ciérrala sin elegir nada: Configuración sigue abierta.
+  - Intenta importar `assignments.json` u otro `.json` cualquiera: la app dice que no es una configuración y no cambia nada.
 - [ ] **Archivos dañados.** Los datos de la app de pruebas están en `%APPDATA%\com.controlav.app.trial` (pega esa ruta en el Explorador). Con la app cerrada, guarda antes una copia de `config.json` y de `assignments.json` en otra carpeta.
   - **Valor no válido:** en `config.json`, cambia el número de `"stepSeconds"` por `0` y abre la app. El aviso dice que el archivo no se ha tocado. Guarda la configuración: el aviso se quita y **Lo que ha hecho la app** dice dónde quedó la copia. Comprueba que está ahí.
   - **Nombres dañados:** borra la mitad de `assignments.json` y abre la app. Dice "El archivo de nombres guardados está dañado", y la lista sale vacía. Guarda unos nombres: dice dónde quedó la copia.

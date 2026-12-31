@@ -104,7 +104,7 @@ No la uses en una reunión hasta haberla probado en una reunión de prueba.
 
 ### Configurarla por primera vez
 
-Empieza vacía. En **Configuración**:
+Empieza vacía. Si ya la configuraste en otra laptop, o en la otra versión, expórtala allí e impórtala aquí en **Configuración → Avanzada → Respaldo**. Después elige otra vez las pantallas, escribe la contraseña de OBS, que no va en el archivo, y guarda. Si no, en **Configuración**:
 
 1. Elige las pantallas por su posición y escribe cuántas debe haber.
 2. Elige el **programa del timer**. Sin su pantalla y su programa, la app no mueve ninguna ventana. Si el equipo no tiene timer, marca la casilla que lo dice; solo existe en esta versión.
@@ -112,6 +112,7 @@ Empieza vacía. En **Configuración**:
 4. Abre las ventanas de Zoom y de JW Library y, en la parte **Avanzada**, elígelas de la lista de ventanas abiertas. Si una parte del título cambia cada vez, bórrala. La ventana multimedia de JW Library debe estar en la pantalla de las teles y la principal en otra. La app le pone el título «JW Library - Teles», que se elige en todas las fuentes de OBS que la capturan. A la segunda ventana de Zoom le pone «Zoom Reunión - Teles», y la fuente del discursante debe buscar ese título.
 5. Revisa las **teclas rápidas**. Mientras la app esté abierta, esas teclas dejan de funcionar en los demás programas. Deja vacías las que no quieras usar; «Poner discursante en las teles» y «Restaurar» empiezan vacías. Sin Ctrl ni Alt solo se aceptan F1 a F24. Evita Ctrl+Alt con números o letras: en un teclado en español equivale a AltGr, y dejarías de poder escribir símbolos como @.
 6. Usa **Revisar sistema** para ver qué falta.
+7. Cuando todo funcione, expórtala para tener un respaldo.
 
 El panel **Probar ventanas**, abajo en la pantalla principal, pone encima, mueve y regresa una sola ventana. También dice qué ventana ve la app en las teles.
 
