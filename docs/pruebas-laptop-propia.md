@@ -52,7 +52,7 @@ Tiempo aproximado: 2 a 3 horas, sin contar la prueba larga del punto 12.4.
 
 ## 1. Configuración de la app
 
-Abre **Configuración**:
+Abre **Configuración**. Tiene dos partes, **Básica** y **Avanzada**. Las ventanas y los textos de Zoom están en **Avanzada**; lo demás de esta lista, en **Básica**:
 - [ ] **Pantallas:** la laptop es la pantalla de la app, y el monitor externo es la de las teles. Escribe que debe haber **2** pantallas.
 - [ ] **Timer:** marca **"Este equipo no tiene timer"**.
 - [ ] **OBS:** escribe la dirección, el puerto y la contraseña, y guarda. Vuelve a entrar y elige las tres escenas y las tres fuentes de la escena del proyector: la de JW Library, la del discursante y la de la asignación.
@@ -64,6 +64,8 @@ Abre **Configuración**:
 - [ ] **Textos de Zoom:** déjalos como vienen. En "Cómo cerrar el menú sin elegir nada" debe decir **"Cerrar la ventana del menú"**.
 - [ ] **Teclas rápidas:** deja F1 a F4 por ahora. "Poner discursante en las teles" y "Restaurar" empiezan sin tecla.
 - [ ] Guarda, cierra la app y vuelve a abrirla: todo lo que elegiste sigue ahí.
+- [ ] **Cambios sin guardar:** entra en Configuración, cambia la dirección de OBS y pulsa **Esc dos veces seguidas**. La primera vez pregunta si descartas los cambios; la segunda regresa al formulario, con el cambio todavía ahí. Pulsa **Cancelar** y luego **Descartar cambios**: al volver a entrar está lo que habías guardado. Sin cambiar nada, Esc y Cancelar cierran sin preguntar.
+- [ ] **Un error en la parte que no se ve:** en **Avanzada**, borra "Máximo por paso", vuelve a **Básica** y pulsa **Guardar**. La app cambia sola a Avanzada y señala ese campo. Sal sin guardar.
 - [ ] **Archivos dañados.** Los datos de la app de pruebas están en `%APPDATA%\com.controlav.app.trial` (pega esa ruta en el Explorador). Con la app cerrada, guarda antes una copia de `config.json` y de `assignments.json` en otra carpeta.
   - **Valor no válido:** en `config.json`, cambia el número de `"stepSeconds"` por `0` y abre la app. El aviso dice que el archivo no se ha tocado. Guarda la configuración: el aviso se quita y **Lo que ha hecho la app** dice dónde quedó la copia. Comprueba que está ahí.
   - **Nombres dañados:** borra la mitad de `assignments.json` y abre la app. Dice "El archivo de nombres guardados está dañado", y la lista sale vacía. Guarda unos nombres: dice dónde quedó la copia.
@@ -140,7 +142,7 @@ El estado debe estar en "Todo normal". Si no, pulsa **Restaurar**.
 ### 5.2 Actuar
 En "Persona que se prueba", elige el **teléfono**:
 - [ ] **¿Está destacado?** → "No está destacado, según su menú." El menú se abre y se cierra solo.
-  - Si dice que **Zoom no abrió el menú**, cambia en **Configuración → Zoom** "Cómo abrir el menú de un participante" a **UI Automation**, repite y anota cuál de las dos funcionó.
+  - Si dice que **Zoom no abrió el menú**, cambia en **Configuración → Avanzada → Textos y menús de Zoom** "Cómo abrir el menú de un participante" a **UI Automation**, repite y anota cuál de las dos funcionó.
 - [ ] **Destacar** → Zoom destaca al teléfono, y la app dice "Está destacado, según su menú."
 - [ ] **¿Está destacado?** → "Está destacado".
 - [ ] Elige ahora **el otro dispositivo** → **Añadir destacado** → quedan **dos** destacados en Zoom.
@@ -149,8 +151,8 @@ En "Persona que se prueba", elige el **teléfono**:
 - [ ] Elige a **la laptop** → **Destacar** → **Quitar destacado**. Es lo que hace el caso 1.
 - [ ] Con el teléfono destacado a mano en Zoom, elige a la laptop y pulsa **Destacar**: la laptop **reemplaza** al teléfono ("Reemplazar destacado").
 - [ ] En ninguna acción se movió el ratón, se tocó otra opción del menú ni se sacó a nadie de la reunión.
-- [ ] Si una acción dice que **no se comprobó a tiempo** aunque Zoom sí hizo el cambio, anótalo. Se arregla subiendo el "tiempo de comprobación" en **Configuración → Tiempos, en segundos** (hoy es 3).
-- [ ] **Tiempos para una laptop lenta:** en **Configuración → Tiempos, en segundos** están "Para que Zoom responda cada vez que se lee" (10) y "Para que Zoom abra o cierre un menú" (6).
+- [ ] Si una acción dice que **no se comprobó a tiempo** aunque Zoom sí hizo el cambio, anótalo. Se arregla subiendo el "tiempo de comprobación" en **Configuración → Avanzada → Tiempos, en segundos** (hoy es 3).
+- [ ] **Tiempos para una laptop lenta:** en **Configuración → Avanzada → Tiempos, en segundos** están "Para que Zoom responda cada vez que se lee" (10) y "Para que Zoom abra o cierre un menú" (6).
 - [ ] **Con la laptop cargada** *(pendiente)*: abre varios programas pesados a la vez y repite **Destacar** y **Quitar destacado**. Anota si funciona, y el texto exacto si falla: debe decir cuántos segundos esperó y que Zoom o la computadora van lentos.
   - Después de un fallo así, espera un momento y repite la acción. Debe funcionar sin cerrar la app.
   - Si el menú de Zoom se abre después del mensaje, déjalo abierto y repite la acción: la app lo cierra antes de abrir otro.
@@ -209,8 +211,8 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 ### 7.2 Dos personas
 - [ ] Escribe los dos nombres y pulsa **Preparar**. Los dos salen en verde.
 - [ ] **Iniciar asignación:** Zoom destaca al primero y **añade** al segundo. Quedan dos destacados.
-- [ ] **La pausa entre las dos personas:** en **Configuración → Pausas en Zoom, en milisegundos**, "Antes de añadir a la segunda persona" debe decir **4000**. Si la app ya tenía su configuración guardada, sigue en 1000: cámbialo a mano y guarda.
-- [ ] **Repítelo unas 10 veces en cada orden** (*pendiente*): primero una persona y luego la otra, y después al revés. Anota cuántas veces falla. Si falla alguna, sube las **Pausas en Zoom** en Configuración y repite. Si nunca falla, puedes bajarlas poco a poco.
+- [ ] **La pausa entre las dos personas:** en **Configuración → Avanzada → Pausas en Zoom, en milisegundos**, "Antes de añadir a la segunda persona" debe decir **4000**. Si la app ya tenía su configuración guardada, sigue en 1000: cámbialo a mano y guarda.
+- [ ] **Repítelo unas 10 veces en cada orden** (*pendiente*): primero una persona y luego la otra, y después al revés. Anota cuántas veces falla. Si falla alguna, sube las **Pausas en Zoom** en Configuración → Avanzada y repite. Si nunca falla, puedes bajarlas poco a poco.
 - [ ] **Terminar asignación:** primero cambian las teles y después quita los dos. Anota cuántos segundos tarda.
 - [ ] Escribe los nombres y pulsa **Guardar para esta semana**. Aparecen en **Guardadas esta semana**, y siguen ahí al cerrar y abrir la app.
 - [ ] **Coincidencias dudosas:** si cambias en Zoom el nombre del otro dispositivo para que se parezca al del teléfono, la app pregunta en lugar de elegir sola.
@@ -285,7 +287,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
   - Repítelo sacando al teléfono de la reunión: sale el mismo aviso, y en Zoom ya no hay nada que quitar.
   - Repítelo cerrando la app con "Sí, cerrar el proyector": no se cierra todavía, para que se lea el aviso.
 - [ ] **Persona que se fue:** prepara una asignación y saca al teléfono de la reunión antes de iniciarla. La app no destaca a nadie más y lo dice.
-- [ ] **Texto equivocado de Zoom (seguridad):** en **Configuración → Textos de Zoom**, cambia "Quitar destacado" por **"Quitar"** y guarda. Destaca al teléfono y luego pulsa **Quitar destacado** en Probar Zoom. La app **se detiene** y dice que «Quitar» es parte de «Quitar destacado». **El teléfono no sale de la reunión.** Después vuelve a escribir "Quitar destacado".
+- [ ] **Texto equivocado de Zoom (seguridad):** en **Configuración → Avanzada → Textos y menús de Zoom**, cambia "Quitar destacado" por **"Quitar"** y guarda. Destaca al teléfono y luego pulsa **Quitar destacado** en Probar Zoom. La app **se detiene** y dice que «Quitar» es parte de «Quitar destacado». **El teléfono no sale de la reunión.** Después vuelve a escribir "Quitar destacado".
 
 ---
 

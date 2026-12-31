@@ -638,6 +638,62 @@ test("the published app does not offer shortcuts", async () => {
   expect(screen.queryByText("Teclas rápidas")).not.toBeInTheDocument();
 });
 
+const settings = () => screen.queryByRole("dialog", { name: "Configuración" });
+
+test("settings without changes just close", async () => {
+  await openSettings();
+  const host = screen.getByLabelText("Dirección");
+  // Leaving a field as it was is not a change.
+  await fireEvent.input(host, { target: { value: "otra" } });
+  await fireEvent.input(host, { target: { value: "localhost" } });
+  await fireEvent.click(button("Cancelar"));
+  expect(settings()).not.toBeInTheDocument();
+  await fireEvent.click(button("Configuración"));
+  await screen.findByRole("list", { name: "Mapa de pantallas" });
+  await fireEvent.keyDown(screen.getByLabelText("Dirección"), { key: "Escape" });
+  expect(settings()).not.toBeInTheDocument();
+});
+
+test("settings ask before discarding changes", async () => {
+  const calls = await openSettings();
+  const host = screen.getByLabelText("Dirección");
+  host.focus();
+  await fireEvent.input(host, { target: { value: "otra" } });
+
+  await fireEvent.keyDown(host, { key: "Escape" });
+  expect(screen.getByText("¿Descartar los cambios sin guardar?")).toBeInTheDocument();
+  expect(button("Seguir editando")).toHaveFocus();
+  // Pressing it again does not lose them, and neither does the way the browser has to close it.
+  await fireEvent.keyDown(button("Seguir editando"), { key: "Escape" });
+  expect(host).toHaveValue("otra");
+  await waitFor(() => expect(host).toHaveFocus());
+  expect(await fireEvent(settings()!, new Event("cancel", { cancelable: true }))).toBe(false);
+  await fireEvent.click(button("Seguir editando"));
+
+  await fireEvent.click(button("Cancelar"));
+  await fireEvent.click(button("Descartar cambios"));
+  expect(settings()).not.toBeInTheDocument();
+  expect(calls.calls.map((call) => call.command)).not.toContain("saveConfig");
+});
+
+test("settings start with the basic part and show the other one when asked or when it has a mistake", async () => {
+  const calls = await openSettings();
+  const step = screen.getByLabelText<HTMLInputElement>("Máximo por paso");
+  expect(button("Básica")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText("Dirección")).toBeVisible();
+  expect(step).not.toBeVisible();
+  await fireEvent.click(button("Avanzada"));
+  expect(step).toBeVisible();
+  expect(screen.getByLabelText("Texto: Quitar destacado")).toBeVisible();
+  expect(screen.getByLabelText("Dirección")).not.toBeVisible();
+
+  await fireEvent.input(step, { target: { value: "" } });
+  await fireEvent.click(button("Básica"));
+  await fireEvent.click(button("Guardar"));
+  expect(step).toBeVisible();
+  expect(calls.calls.map((call) => call.command)).not.toContain("saveConfig");
+});
+
 test("a screen is chosen by its monitor", async () => {
   const calls = await openSettings();
   const map = within(screen.getByRole("list", { name: "Mapa de pantallas" })).getAllByRole("listitem");
@@ -653,6 +709,7 @@ test("a screen is chosen by its monitor", async () => {
 
 test("a window is chosen from the ones that are open", async () => {
   const calls = await openSettings();
+  await fireEvent.click(button("Avanzada"));
   const picker = screen.getByLabelText("Elegir: Ventana multimedia de JW Library");
   expect(within(picker).getByRole("option", { name: "JW Library (JWLibrary, pantalla 2, siempre encima)" })).toBeVisible();
   await fireEvent.change(picker, { target: { value: "0" } });

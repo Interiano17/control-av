@@ -4,16 +4,34 @@
   interface Props {
     title: string;
     onclose: () => void;
+    /** Instead of closing with Esc. */
+    onescape?: () => void;
     children: Snippet;
     actions: Snippet;
   }
 
-  let { title, onclose, children, actions }: Props = $props();
+  let { title, onclose, onescape, children, actions }: Props = $props();
 
   const open = (dialog: HTMLDialogElement) => dialog.showModal();
+
+  function onkeydown(event: KeyboardEvent) {
+    // The browser only lets `cancel` be stopped once in a row, so a second Esc would close it.
+    if (event.key === "Escape" && onescape && !event.defaultPrevented) {
+      event.preventDefault();
+      onescape();
+    }
+  }
+
+  function oncancel(event: Event) {
+    // Choosing no file in a field also sends `cancel`, and it gets here.
+    if (event.target === event.currentTarget && onescape) {
+      event.preventDefault();
+      onescape();
+    }
+  }
 </script>
 
-<dialog {@attach open} {onclose} aria-label={title}>
+<dialog {@attach open} {onclose} {onkeydown} {oncancel} aria-label={title}>
   <div class="frame">
     <h2>{title}</h2>
     <div class="body">{@render children()}</div>
