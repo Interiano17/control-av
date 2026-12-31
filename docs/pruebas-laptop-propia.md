@@ -328,7 +328,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
 - [ ] **12.7 Copiar informe.** Después de una asignación, pulsa **Copiar informe**, junto a **Lo que ha hecho la app**:
   - Lee el texto completo. Los participantes salen como "Persona 1", "Persona 2"…, y no aparece la contraseña de OBS. Anota cualquier nombre que se haya quedado.
   - Pulsa **Copiar** y pégalo en el Bloc de notas: está completo, con sus acentos. Si dice que no se pudo copiar, el texto debe quedar seleccionado y Ctrl+C debe funcionar.
-- [ ] **12.8 Tiempos.** Los puntos R4 y R5 del análisis están descartados, salvo que esto muestre un problema. Hazlo después de la prueba larga, con la app cerrada. En PowerShell:
+- [ ] **12.8 Tiempos.** El punto R4 del análisis está descartado, salvo que esto muestre un problema. El R5 ya está programado en su mayor parte, y aquí se ve si basta. Hazlo después de la prueba larga, con la app cerrada. En PowerShell:
 
   ```powershell
   Select-String -Path "$env:APPDATA\com.controlav.app.trial\logs\*.txt" -Pattern "Resumen de"
@@ -337,7 +337,7 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
   Sale una línea cada 10 minutos y otra al cerrar la app. Copia todas:
   - **Revisiones automáticas** (R4): el promedio y el máximo de lo que tarda cada una. Se hacen cada 2 segundos. Si el promedio pasa de 0.5 s, se reconsidera.
   - **Lecturas del panel de Zoom:** solo hay cuando se prepara una asignación o está en las teles.
-  - **Lecturas que agotaron su tiempo** (R5): cuántas veces Zoom no contestó. Si sale mayor que 0 varias veces, se reconsidera.
+  - **Lecturas que agotaron su tiempo** (R5): cuántas veces Zoom no contestó a tiempo. Si sale mayor que 0 varias veces, se revisa si hay que subir el límite de cada lectura o terminar lo que falta de R5.
 
   Para ver lo que tardó cada botón y cada paso, busca `"Acción «|Paso «"` en lugar de `"Resumen de"`.
 
