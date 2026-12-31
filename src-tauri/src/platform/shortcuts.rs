@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_specta::Event;
 
-use super::Shortcuts;
+use super::{AppliedShortcuts, ShortcutKey, Shortcuts};
 use crate::config::ShortcutConfig;
 use crate::events::ShortcutRejected;
 use crate::log_file;
@@ -67,10 +67,12 @@ fn read(config: &ShortcutConfig) -> (Vec<Key>, Vec<String>) {
     let mut keys: Vec<Key> = vec![];
     let mut problems = vec![];
     for (action, text) in [
+        (Action::PutSpeaker, &config.put_speaker),
         (Action::ShowImage, &config.show_image),
         (Action::HideImage, &config.hide_image),
         (Action::StartAssignment, &config.start_assignment),
         (Action::EndAssignment, &config.end_assignment),
+        (Action::Restore, &config.restore),
     ] {
         let text = text.trim();
         if text.is_empty() {
@@ -96,19 +98,24 @@ fn replace_all(
     config: &ShortcutConfig,
     release: impl FnOnce() -> bool,
     register: impl FnMut(&Key) -> bool,
-) -> Vec<String> {
-    let kept = (!release()).then(|| {
-        "No se pudieron soltar las teclas anteriores, y pueden seguir funcionando. Cierra la app y vuelve a abrirla."
-            .to_string()
-    });
-    kept.into_iter().chain(register_all(config, register)).collect()
+) -> AppliedShortcuts {
+    let released = release();
+    let mut applied = register_all(config, register);
+    if !released {
+        let kept = "No se pudieron soltar las teclas anteriores, y pueden seguir funcionando. Cierra la app y vuelve a abrirla.";
+        applied.problems.insert(0, kept.into());
+    }
+    applied
 }
 
 /// Registers each key on its own, so one that fails does not stop the others.
-fn register_all(config: &ShortcutConfig, mut register: impl FnMut(&Key) -> bool) -> Vec<String> {
+fn register_all(config: &ShortcutConfig, mut register: impl FnMut(&Key) -> bool) -> AppliedShortcuts {
     let (keys, mut problems) = read(config);
-    for key in &keys {
-        if !register(key) {
+    let mut working = vec![];
+    for key in keys {
+        if register(&key) {
+            working.push(ShortcutKey { action: key.action, key: key.text });
+        } else {
             problems.push(format!(
                 "La tecla {} no funciona para «{}»: seguramente la usa otro programa. Ciérralo y guarda otra vez la configuración, o elige otra tecla.",
                 key.text,
@@ -116,7 +123,7 @@ fn register_all(config: &ShortcutConfig, mut register: impl FnMut(&Key) -> bool)
             ));
         }
     }
-    problems
+    AppliedShortcuts { working, problems }
 }
 
 pub struct GlobalShortcuts {
@@ -171,7 +178,7 @@ impl Shortcuts for GlobalShortcuts {
         }
     }
 
-    fn apply(&self, config: &ShortcutConfig) -> Vec<String> {
+    fn apply(&self, config: &ShortcutConfig) -> AppliedShortcuts {
         replace_all(config, || self.release(), |key| self.register(key))
     }
 }
@@ -186,20 +193,14 @@ mod tests {
             hide_image: hide.into(),
             start_assignment: start.into(),
             end_assignment: end.into(),
+            ..Default::default()
         }
     }
 
-    /// What ends up registered, and the problems, when other programs already use some keys.
+    /// What ends up working, and the problems, when other programs already use some keys.
     fn apply(config: &ShortcutConfig, taken: &[&str]) -> (Vec<(Action, String)>, Vec<String>) {
-        let mut registered = vec![];
-        let problems = register_all(config, |key| {
-            let free = !taken.contains(&key.text.as_str());
-            if free {
-                registered.push((key.action, key.text.clone()));
-            }
-            free
-        });
-        (registered, problems)
+        let applied = register_all(config, |key| !taken.contains(&key.text.as_str()));
+        (applied.working.into_iter().map(|ShortcutKey { action, key }| (action, key)).collect(), applied.problems)
     }
 
     #[test]
@@ -213,6 +214,12 @@ mod tests {
         ];
         assert_eq!(registered, expected.map(|(action, key)| (action, key.to_string())));
         assert!(problems.is_empty());
+
+        let all = ShortcutConfig { put_speaker: "F5".into(), restore: "Ctrl+F6".into(), ..Default::default() };
+        let (registered, problems) = apply(&all, &[]);
+        assert_eq!(registered.first(), Some(&(Action::PutSpeaker, "F5".into())));
+        assert_eq!(registered.last(), Some(&(Action::Restore, "Ctrl+F6".into())));
+        assert!(registered.len() == 6 && problems.is_empty());
     }
 
     #[test]
@@ -247,9 +254,9 @@ mod tests {
     #[test]
     fn old_keys_that_were_not_released_are_a_problem_too() {
         let config = ShortcutConfig::default();
-        assert!(replace_all(&config, || true, |_| true).is_empty());
+        assert!(replace_all(&config, || true, |_| true).problems.is_empty());
         let mut tried = vec![];
-        let problems = replace_all(
+        let AppliedShortcuts { working, problems } = replace_all(
             &config,
             || false,
             |key| {
@@ -258,6 +265,7 @@ mod tests {
             },
         );
         assert_eq!(tried, ["F1", "F2", "F3", "F4"], "the new ones are tried anyway");
+        assert_eq!(working.iter().map(|key| key.key.as_str()).collect::<Vec<_>>(), ["F1", "F3", "F4"]);
         assert_eq!(problems.len(), 2);
         assert_eq!(
             problems[0],

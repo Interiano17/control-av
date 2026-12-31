@@ -44,6 +44,12 @@ class AppStore {
 
   can = (action: Action): boolean => this.snapshot?.allowed.includes(action) ?? false;
 
+  /** The key that presses a button, to write it after its name. Nothing if it has none that works. */
+  keyHint = (action: Action): string => {
+    const shortcut = this.snapshot?.shortcuts.find((shortcut) => shortcut.action === action);
+    return shortcut ? ` (${shortcut.key})` : "";
+  };
+
   run = (action: Action) => this.attempt(() => commands.runAction(action));
   prepare = (names: string[]) => this.attempt(() => commands.prepareAssignment(names));
   choose = (slot: number, id: string) => this.attempt(() => commands.chooseParticipant(slot, id));

@@ -405,19 +405,25 @@ impl ZoomConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutConfig {
+    pub put_speaker: String,
     pub show_image: String,
     pub hide_image: String,
     pub start_assignment: String,
     pub end_assignment: String,
+    pub restore: String,
 }
 
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
+            // The two that came later start without a key, so an app already in use does not take another one
+            // from the other programs until somebody chooses it.
+            put_speaker: String::new(),
             show_image: "F1".into(),
             hide_image: "F2".into(),
             start_assignment: "F3".into(),
             end_assignment: "F4".into(),
+            restore: String::new(),
         }
     }
 }
@@ -939,6 +945,11 @@ mod tests {
             timing.remove(key);
         }
         saved["windows"].as_object_mut().unwrap().remove("jwMediaTitle");
+        // Somebody already used F5 before the app had these two.
+        let shortcuts = saved["shortcuts"].as_object_mut().unwrap();
+        shortcuts.remove("putSpeaker");
+        shortcuts.remove("restore");
+        shortcuts.insert("showImage".into(), "F5".into());
         let defaults = serde_json::to_value(Config::default()).unwrap();
         fill_missing(&mut saved, &defaults);
         let config: Config = serde_json::from_value(saved).unwrap();
@@ -951,6 +962,8 @@ mod tests {
         assert_eq!((config.timing.list_pause_ms, config.timing.search_seconds), (400, 30));
         assert_eq!((config.timing.zoom_read_seconds, config.timing.menu_wait_seconds), (10, 6));
         assert_eq!(config.windows.jw_media_title, "JW Library - Teles");
+        assert_eq!(config.shortcuts, ShortcutConfig { show_image: "F5".into(), ..Default::default() });
+        assert_eq!((config.shortcuts.put_speaker.as_str(), config.shortcuts.restore.as_str()), ("", ""));
     }
 
     #[test]

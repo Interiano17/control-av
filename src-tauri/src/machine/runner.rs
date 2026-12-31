@@ -18,7 +18,9 @@ use crate::checks::{self, CheckStage, Health, Progress, SystemCheck};
 use crate::config::{Config, ConfigFile, TvSource, WindowRole};
 use crate::log_file::{Kind, LogFile};
 use crate::names::{doubt_absences, resolve, Candidate, Slot};
-use crate::platform::{Display, Participant, ParticipantList, Platform, Sources, WindowInfo, ZoomUse};
+use crate::platform::{
+    AppliedShortcuts, Display, Participant, ParticipantList, Platform, ShortcutKey, Sources, WindowInfo, ZoomUse,
+};
 use crate::session::{Session, SessionFile};
 use crate::storage::Loaded;
 
@@ -83,6 +85,8 @@ pub struct Snapshot {
     pub running: Option<RunningStep>,
     /// Buttons that can be pressed now.
     pub allowed: Vec<Action>,
+    /// The keys that press some of them, only the ones that work.
+    pub shortcuts: Vec<ShortcutKey>,
     /// Whether "Revisar sistema" and "Leer participantes" can be used now.
     pub can_check: bool,
     pub slots: Vec<Slot>,
@@ -163,6 +167,8 @@ struct Inner {
     log_file: LogFile,
     measures: Measures,
     config: Config,
+    /// Keys that work now.
+    shortcuts: Vec<ShortcutKey>,
     warnings: Warnings,
     log_file_told: bool,
     zoom_title_problem: Option<String>,
@@ -408,6 +414,7 @@ impl Engine {
                 log_file,
                 measures: Measures::default(),
                 config,
+                shortcuts: vec![],
                 warnings: Warnings { settings, names, ..Default::default() },
                 log_file_told: false,
                 zoom_title_problem: None,
@@ -452,6 +459,7 @@ impl Engine {
             state: inner.state.clone(),
             running: inner.running.clone(),
             allowed: Action::ALL.into_iter().filter(|action| inner.can(*action)).collect(),
+            shortcuts: inner.shortcuts.clone(),
             can_check: !inner.busy(),
             slots: inner.slots.clone(),
             saved_assignments: inner.saved_assignments.clone(),
@@ -863,12 +871,13 @@ impl Engine {
 
     fn apply_shortcuts(&self, config: &Config) {
         let Some(shortcuts) = &self.platform.shortcuts else { return };
-        let problems = shortcuts.apply(&config.shortcuts);
+        let AppliedShortcuts { working, problems } = shortcuts.apply(&config.shortcuts);
         {
             let mut inner = self.inner();
-            if problems.is_empty() && inner.warnings.shortcuts.is_empty() {
+            if problems.is_empty() && inner.warnings.shortcuts.is_empty() && inner.shortcuts == working {
                 return;
             }
+            inner.shortcuts = working;
             for problem in &problems {
                 inner.add_log(LogLevel::Error, problem);
             }

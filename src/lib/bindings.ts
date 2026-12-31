@@ -290,10 +290,19 @@ export type Session = {
 
 /**  Keys written like `F1` or `Ctrl+F1`. Empty means no shortcut. */
 export type ShortcutConfig = {
+	putSpeaker: string,
 	showImage: string,
 	hideImage: string,
 	startAssignment: string,
 	endAssignment: string,
+	restore: string,
+};
+
+/**  A key that works, to write it on its button. */
+export type ShortcutKey = {
+	action: Action,
+	/**  As it was written in Settings. */
+	key: string,
 };
 
 /**  A shortcut that could not be used, with the same message its button would give. */
@@ -348,6 +357,8 @@ export type Snapshot = {
 	running?: RunningStep | null,
 	/**  Buttons that can be pressed now. */
 	allowed: Action[],
+	/**  The keys that press some of them, only the ones that work. */
+	shortcuts: ShortcutKey[],
 	/**  Whether "Revisar sistema" and "Leer participantes" can be used now. */
 	canCheck: boolean,
 	slots: Slot[],

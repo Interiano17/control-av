@@ -18,6 +18,7 @@ const base: Snapshot = {
   state: { kind: "idle" },
   running: null,
   allowed: ["putSpeaker", "prepareAssignment", "restore"],
+  shortcuts: [],
   canCheck: true,
   slots: [],
   savedAssignments: [],
@@ -72,6 +73,21 @@ test("only the buttons Rust allows are enabled", async () => {
   expect(button("Mostrar imagen")).toBeDisabled();
   expect(button("Quitar imagen")).toBeDisabled();
   expect(button("Terminar discurso")).toBeDisabled();
+});
+
+test("each button says its key, only if it works", async () => {
+  const calls = await open({
+    shortcuts: [
+      { action: "showImage", key: "F1" },
+      { action: "restore", key: "Ctrl+F6" },
+    ],
+  });
+  expect(button("Mostrar imagen (F1)")).toBeDisabled();
+  expect(button("Quitar imagen")).toBeInTheDocument();
+  await fireEvent.click(button("Restaurar (Ctrl+F6)"));
+  expect(calls.calls).toEqual([{ command: "runAction", args: { action: "restore" } }]);
+  await events.snapshotChanged.emit(base);
+  await waitFor(() => expect(button("Mostrar imagen")).toBeInTheDocument());
 });
 
 test("a button sends its action and the screen follows the event", async () => {
@@ -554,7 +570,7 @@ const config: Config = {
     menuClose: "closeWindow",
     panelReading: "msaa",
   },
-  shortcuts: { showImage: "", hideImage: "", startAssignment: "", endAssignment: "" },
+  shortcuts: { putSpeaker: "", showImage: "", hideImage: "", startAssignment: "", endAssignment: "", restore: "" },
   timing: { stepSeconds: 10, verifySeconds: 3, menuPauseMs: 500, spotlightPauseMs: 4000, listPauseMs: 400, searchSeconds: 30, zoomReadSeconds: 10, menuWaitSeconds: 6 },
 };
 
@@ -611,8 +627,10 @@ test("shortcuts are only offered where they work, with what they take away", asy
   const calls = await openSettings({ trial: true });
   expect(screen.getByText(/dejan de\s+funcionar en los demás programas/)).toBeInTheDocument();
   await fireEvent.input(screen.getByLabelText("Mostrar imagen"), { target: { value: "Ctrl+F1" } });
+  await fireEvent.input(screen.getByLabelText("Restaurar"), { target: { value: "Ctrl+F6" } });
   await fireEvent.click(button("Guardar"));
-  expect(savedConfig(calls).shortcuts.showImage).toBe("Ctrl+F1");
+  const { shortcuts } = savedConfig(calls);
+  expect([shortcuts.showImage, shortcuts.putSpeaker, shortcuts.restore]).toEqual(["Ctrl+F1", "", "Ctrl+F6"]);
 });
 
 test("the published app does not offer shortcuts", async () => {

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::config::{Config, ObsConfig, ShortcutConfig, WindowPattern};
+use crate::machine::state::Action;
 use desk::{MediaWindow, Placement};
 use mock::MockSystem;
 use timer_guard::TimerGuard;
@@ -310,9 +311,23 @@ pub trait Updater: Send + Sync {
 pub trait Shortcuts: Send + Sync {
     /// Says what is wrong with keys that must not be saved.
     fn check(&self, config: &ShortcutConfig) -> std::result::Result<(), String>;
-    /// Replaces the keys in use. Returns a message for each one that does not work, and another one if the
-    /// old ones could not be released; the rest work.
-    fn apply(&self, config: &ShortcutConfig) -> Vec<String>;
+    /// Replaces the keys in use.
+    fn apply(&self, config: &ShortcutConfig) -> AppliedShortcuts;
+}
+
+/// A key that works, to write it on its button.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShortcutKey {
+    pub action: Action,
+    /// As it was written in Settings.
+    pub key: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AppliedShortcuts {
+    pub working: Vec<ShortcutKey>,
+    /// A message for each one that does not work, and another one if the old ones could not be released.
+    pub problems: Vec<String>,
 }
 
 #[derive(Clone)]

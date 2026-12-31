@@ -12,7 +12,7 @@ App de escritorio para Windows que reúne en un solo botón los pasos que un equ
 - **Restaurar:** regresa todo al estado normal desde cualquier punto.
 - **Avisos:** si se cierra el proyector, cambia lo que se ve en las teles o alguien de la asignación apaga su cámara, lo dice. No lo corrige sola.
 - **Si se cierra a la mitad:** al volver a abrirla, dice qué estaba pasando y con quién.
-- **Teclas rápidas:** de F1 a F4 para las acciones más usadas, aunque otro programa esté al frente. Por ahora solo en la versión de pruebas.
+- **Teclas rápidas:** de F1 a F4 para las acciones más usadas, aunque otro programa esté al frente. Cada botón muestra la suya. «Poner discursante» y «Restaurar» también pueden tener una. Por ahora solo en la versión de pruebas.
 - **Registro e informe:** guarda lo que hace en un archivo por día, durante 30 días. **Copiar informe** prepara un texto para enviar cuando algo falla.
 
 ## Instalar

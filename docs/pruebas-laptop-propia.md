@@ -62,7 +62,7 @@ Abre **Configuración**:
   - En la multimedia de JW Library sirve cualquiera de sus dos ventanas, porque son iguales. El título que le pone la app es "JW Library - Teles".
   - En el panel no importa el número del título ("Participantes (3)"): la app lo quita al guardar.
 - [ ] **Textos de Zoom:** déjalos como vienen. En "Cómo cerrar el menú sin elegir nada" debe decir **"Cerrar la ventana del menú"**.
-- [ ] **Teclas rápidas:** deja F1 a F4 por ahora.
+- [ ] **Teclas rápidas:** deja F1 a F4 por ahora. "Poner discursante en las teles" y "Restaurar" empiezan sin tecla.
 - [ ] Guarda, cierra la app y vuelve a abrirla: todo lo que elegiste sigue ahí.
 - [ ] **Archivos dañados.** Los datos de la app de pruebas están en `%APPDATA%\com.controlav.app.trial` (pega esa ruta en el Explorador). Con la app cerrada, guarda antes una copia de `config.json` y de `assignments.json` en otra carpeta.
   - **Valor no válido:** en `config.json`, cambia el número de `"stepSeconds"` por `0` y abre la app. El aviso dice que el archivo no se ha tocado. Guarda la configuración: el aviso se quita y **Lo que ha hecho la app** dice dónde quedó la copia. Comprueba que está ahí.
@@ -296,13 +296,15 @@ Para la prueba, el teléfono hace de discursante: **ánclalo en la segunda panta
   - **F2** la quita;
   - **F3** inicia la asignación;
   - **F4** la termina.
+- [ ] **La tecla está escrita en su botón:** «Mostrar imagen (F1)», «Quitar imagen (F2)», «Iniciar asignación (F3)» y «Terminar asignación (F4)».
+- [ ] **Poner discursante y Restaurar:** escribe una tecla para cada una en Configuración, por ejemplo F6 y Ctrl+F7, y guarda. Aparecen en sus botones y funcionan con otro programa al frente.
 - [ ] Siguen las reglas de los botones: si el botón estaría deshabilitado, la tecla no hace nada.
 - [ ] **Mantener presionada** la tecla no repite la acción.
-- [ ] **Tecla ocupada:** si otro programa ya usa una tecla, la app dice que "seguramente la usa otro programa".
+- [ ] **Tecla ocupada:** si otro programa ya usa una tecla, la app dice que "seguramente la usa otro programa", y el botón ya no muestra esa tecla.
 - [ ] **Teclas repetidas o no válidas:** escribe la misma tecla dos veces, o una letra sola, y la app la rechaza.
 - [ ] Dejar una tecla vacía la quita.
 - [ ] Cambia una tecla por otra y guarda: la anterior deja de hacer algo y no sale ningún aviso.
-- [ ] Al cerrar la app, F1 a F4 vuelven a funcionar en los demás programas.
+- [ ] Al cerrar la app, todas esas teclas vuelven a funcionar en los demás programas.
 - [ ] *Para la congregación:* anota si alguna de esas teclas te hace falta en Zoom, JW Library u OBS.
 
 ---

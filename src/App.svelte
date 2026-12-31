@@ -119,7 +119,9 @@
     <button disabled={!snapshot?.canCheck} onclick={() => (checking = true)}>Revisar sistema</button>
     <button onclick={() => (configuring = true)}>Configuración</button>
     <span class="hint muted">¿Te perdiste? Restaurar deja JW Library en las teles.</span>
-    <button class="restore" disabled={!app.can("restore")} onclick={() => app.run("restore")}>Restaurar</button>
+    <button class="restore" disabled={!app.can("restore")} onclick={() => app.run("restore")}>
+      Restaurar{app.keyHint("restore")}
+    </button>
     <button class="restore" disabled={!app.can("endZoom")} onclick={() => app.run("endZoom")}>Terminar con Zoom</button>
   </footer>
 </div>

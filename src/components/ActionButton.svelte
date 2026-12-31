@@ -15,5 +15,5 @@
 </script>
 
 <button class={{ big, primary: !plain }} disabled={!app.can(action)} onclick={() => app.run(action)}>
-  {@render children()}
+  {@render children()}{app.keyHint(action)}
 </button>

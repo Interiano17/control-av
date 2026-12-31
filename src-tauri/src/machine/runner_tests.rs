@@ -10,7 +10,7 @@ use crate::platform::mock::{
     display, floating, Change, Fault, FaultKind, MockSystem, SimulatorChange, SIMULATED_IMAGE_SCENE, SIMULATED_JW,
     SIMULATED_JW_MEDIA_TITLE, SIMULATED_JW_SOURCE, SIMULATED_OBS,
 };
-use crate::platform::{CaptureTarget, Displays, Obs, Participant, Shortcuts, Source};
+use crate::platform::{AppliedShortcuts, CaptureTarget, Displays, Obs, Participant, ShortcutKey, Shortcuts, Source};
 use crate::storage::test_dir;
 
 const JW: &str = SIMULATED_JW;
@@ -1529,6 +1529,10 @@ async fn ending_zoom_without_the_window_of_jw_library_still_fails() {
     assert_eq!(tv_problem(&lab), None, "the failed step already says it");
 }
 
+fn key(action: Action, key: &str) -> ShortcutKey {
+    ShortcutKey { action, key: key.into() }
+}
+
 /// Keys that were asked for, and one that another program already uses.
 #[derive(Default)]
 struct FakeShortcuts {
@@ -1543,13 +1547,16 @@ impl Shortcuts for FakeShortcuts {
         Ok(())
     }
 
-    fn apply(&self, config: &ShortcutConfig) -> Vec<String> {
+    fn apply(&self, config: &ShortcutConfig) -> AppliedShortcuts {
         self.applied.lock().unwrap().push(config.clone());
+        let mut applied =
+            AppliedShortcuts { working: vec![key(Action::HideImage, &config.hide_image)], problems: vec![] };
         if config.show_image == "F1" {
-            vec!["La tecla F1 no funciona.".into()]
+            applied.problems.push("La tecla F1 no funciona.".into());
         } else {
-            vec![]
+            applied.working.push(key(Action::ShowImage, &config.show_image));
         }
+        applied
     }
 }
 
@@ -1558,11 +1565,17 @@ async fn shortcuts_change_when_the_settings_are_saved() {
     let shortcuts = Arc::new(FakeShortcuts::default());
     let system = MockSystem::new(Duration::ZERO);
     let platform = Platform { shortcuts: Some(shortcuts.clone()), ..system.platform() };
-    let engine = Engine::new(platform, &test_dir(), Config::simulated(), |_| {});
+    let told = Arc::new(Mutex::new(vec![]));
+    let heard = told.clone();
+    let engine = Engine::new(platform, &test_dir(), Config::simulated(), move |snapshot| {
+        heard.lock().unwrap().push(snapshot.shortcuts);
+    });
+    assert_eq!(engine.snapshot().shortcuts, []);
 
-    // A key that is taken is explained, and the app works the same.
+    // A key that is taken is explained and not written on its button, and the app works the same.
     engine.connect().await;
     let snapshot = engine.snapshot();
+    assert_eq!(snapshot.shortcuts, [key(Action::HideImage, "F2")]);
     assert!(snapshot.warning.unwrap().contains("F1"));
     assert!(snapshot.log.iter().any(|entry| entry.level == LogLevel::Error && entry.text.contains("F1")));
     engine.run(Action::PutSpeaker).await.unwrap();
@@ -1578,6 +1591,13 @@ async fn shortcuts_change_when_the_settings_are_saved() {
     engine.save_config(config.clone()).await.unwrap();
     assert_eq!(shortcuts.applied.lock().unwrap().last(), Some(&config.shortcuts));
     assert_eq!(engine.snapshot().warning, None);
+    let both = [key(Action::HideImage, "F2"), key(Action::ShowImage, "F9")];
+    assert_eq!(engine.snapshot().shortcuts, both);
+
+    // Changing only which keys work is told too.
+    config.shortcuts.show_image = "F10".into();
+    engine.save_config(config).await.unwrap();
+    assert_eq!(told.lock().unwrap().last().unwrap()[1], key(Action::ShowImage, "F10"));
 }
 
 /// Another projector of OBS, on a screen or filling it.
@@ -3593,9 +3613,9 @@ impl crate::platform::Shortcuts for BuggyShortcuts {
     fn check(&self, _: &ShortcutConfig) -> Result<(), String> {
         Ok(())
     }
-    fn apply(&self, _: &ShortcutConfig) -> Vec<String> {
+    fn apply(&self, _: &ShortcutConfig) -> AppliedShortcuts {
         self.0.strike();
-        vec![]
+        AppliedShortcuts::default()
     }
 }
 

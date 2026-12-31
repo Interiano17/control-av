@@ -53,10 +53,12 @@
     ["className", "Clase"],
   ] as const;
   const shortcutFields = [
+    ["putSpeaker", "Poner discursante en las teles"],
     ["showImage", "Mostrar imagen"],
     ["hideImage", "Quitar imagen"],
     ["startAssignment", "Iniciar asignación"],
     ["endAssignment", "Terminar asignación"],
+    ["restore", "Restaurar"],
   ] as const;
 
   async function readDisplays() {
